@@ -14,10 +14,8 @@ import androidx.compose.ui.unit.dp
 import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.ApprovalDialog
 import com.kzagent.kagent.desktop.PendingApproval
-import com.kzagent.kagent.desktop.PendingUserQuestions
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.SessionManager
-import com.kzagent.kagent.desktop.UserQuestionDialog
 import com.kzagent.kagent.llm.AgentMessage
 import io.github.composefluent.component.ContentDialog
 import io.github.composefluent.component.ContentDialogButton
@@ -29,7 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * Renders all session-related dialogs: approval, user questions, compress
+ * Renders all session-related dialogs: approval, compress
  * confirmation, delete confirmation, and rename.
  *
  * All mutable state is owned by the caller; this composable is purely presentational
@@ -38,7 +36,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SessionDialogs(
     pendingApprovals: List<PendingApproval>,
-    pendingUserQuestions: List<PendingUserQuestions>,
     showCompressConfirm: Boolean,
     onDismissCompressConfirm: () -> Unit,
     onCompress: () -> Unit,
@@ -59,9 +56,6 @@ internal fun SessionDialogs(
 ) {
     // --- Approval ---
     pendingApprovals.firstOrNull()?.let { ApprovalDialog(it) }
-
-    // --- User questions ---
-    pendingUserQuestions.firstOrNull()?.let { UserQuestionDialog(it) }
 
     // --- Compress confirmation ---
     if (showCompressConfirm) {

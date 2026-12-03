@@ -57,7 +57,8 @@ internal fun createAgentObserver(
         }
         override suspend fun onToolCallStarted(name: String, argsJson: String) {
             val summary = formatToolCallSummary(name, argsJson)
-            session.messages.add(
+            // ask_user is rendered by its session-scoped prompter at this exact point in the timeline.
+            if (name != "ask_user") session.messages.add(
                 DisplayMessage(
                     "tool_call",
                     summary,
@@ -85,7 +86,7 @@ internal fun createAgentObserver(
             }
         }
         override suspend fun onToolResult(name: String, result: ToolResult) {
-            session.messages.add(
+            if (name != "ask_user" || result.isError) session.messages.add(
                 DisplayMessage(
                     "tool_result",
                     result.content,

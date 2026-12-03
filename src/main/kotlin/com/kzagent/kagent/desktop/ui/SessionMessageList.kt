@@ -29,6 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -49,24 +53,38 @@ import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun MessageList(sessionId: String, messages: MutableList<DisplayMessage>, workspace: Path,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier, locateQuestionRequest: Int = 0) {
     val scrollState = remember(sessionId) { ScrollState(initial = 0) }
+    val pending = messages.firstOrNull { it.userQuestions?.waiting == true }?.userQuestions
+    var questionTop by remember(sessionId) { mutableStateOf(0) }
+    var followingBottom by remember(sessionId) { mutableStateOf(true) }
+    LaunchedEffect(sessionId) {
+        // Observe offset changes, not content height changes: inserting a card must not erase
+        // whether the user was reading history immediately before it arrived.
+        snapshotFlow { scrollState.value }.collect {
+            followingBottom = scrollState.maxValue - it <= 48
+        }
+    }
+    LaunchedEffect(sessionId, locateQuestionRequest) {
+        if (locateQuestionRequest > 0 && pending != null) scrollState.animateScrollTo(questionTop)
+    }
     val scope = rememberCoroutineScope()
     var displayedSessionId by remember { mutableStateOf<String?>(null) }
     var displayedMessageCount by remember { mutableStateOf(0) }
     LaunchedEffect(sessionId, messages.size) {
-        val behavior = messageListScrollBehavior(displayedSessionId, sessionId, displayedMessageCount, messages.size)
+        val behavior = messageListScrollBehavior(displayedSessionId, sessionId, displayedMessageCount, messages.size,
+            followingBottom = followingBottom, hasPendingQuestion = pending != null)
         displayedSessionId = sessionId
         displayedMessageCount = messages.size
         when (behavior) {
             MessageListScrollBehavior.JUMP_TO_BOTTOM -> {
                 scrollState.scrollTo(Int.MAX_VALUE)
                 scrollState.awaitStableMessageScrollRange()
-                scrollState.scrollTo(scrollState.maxValue)
+                scrollState.scrollTo(if (pending != null) questionTop else scrollState.maxValue)
             }
             MessageListScrollBehavior.ANIMATE_TO_BOTTOM -> {
                 withFrameNanos { }
-                scrollState.animateScrollTo(scrollState.maxValue)
+                scrollState.animateScrollTo(if (pending != null) questionTop else scrollState.maxValue)
             }
             MessageListScrollBehavior.NONE -> Unit
         }
@@ -87,7 +105,12 @@ internal fun MessageList(sessionId: String, messages: MutableList<DisplayMessage
                 }
             } else {
                 messages.forEachIndexed { index, message ->
-                    MessageRow(index, message, messages, workspace)
+                    val questions = message.userQuestions
+                    if (questions != null) {
+                        Box(Modifier.fillMaxWidth().onGloballyPositioned {
+                            if (questions === pending) questionTop = it.positionInParent().y.roundToInt()
+                        }) { UserQuestionCard(questions) }
+                    } else MessageRow(index, message, messages, workspace)
                     if (index != messages.lastIndex) Spacer(Modifier.height(14.dp))
                 }
             }
@@ -126,8 +149,10 @@ internal fun isMeasuredMessageScrollRange(maxValue: Int): Boolean = maxValue != 
 internal enum class MessageListScrollBehavior { NONE, JUMP_TO_BOTTOM, ANIMATE_TO_BOTTOM }
 
 internal fun messageListScrollBehavior(previousSessionId: String?, activeSessionId: String,
-    previousMessageCount: Int, currentMessageCount: Int): MessageListScrollBehavior = when {
+    previousMessageCount: Int, currentMessageCount: Int,
+    followingBottom: Boolean = true, hasPendingQuestion: Boolean = false): MessageListScrollBehavior = when {
     previousSessionId != activeSessionId -> MessageListScrollBehavior.JUMP_TO_BOTTOM
+    hasPendingQuestion && !followingBottom -> MessageListScrollBehavior.NONE
     previousMessageCount != currentMessageCount -> MessageListScrollBehavior.ANIMATE_TO_BOTTOM
     else -> MessageListScrollBehavior.NONE
 }

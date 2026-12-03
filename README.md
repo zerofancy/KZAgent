@@ -1,5 +1,7 @@
 # KZAgent — Kotlin AI Coding Agent
 
+当前版本：**1.0.2** · [更新日志](<CHANGELOG.md>) · [正式发布](https://github.com/zerofancy/KZAgent/releases/latest)
+
 **KZAgent** 是一个用 **Kotlin/JVM + Compose Desktop** 构建的轻量级 AI 编程助手。它支持 **DeepSeek** 与 **OpenRouter** 的 OpenAI-compatible Chat Completions API，结合本地文件、命令执行和静态网页获取工具，提供可按会话切换 Provider/模型的桌面聊天界面，并保留 `ask` / `chat` 命令行模式及 `app` 桌面启动命令。
 
 ---
@@ -335,7 +337,7 @@ Agent 可以通过以下工具与工作区和公开网页交互：
   - 输出按原始字节累积，先尝试 UTF-8 严格解码，失败再回退到平台默认 charset 与 GB18030/GBK，避免 Windows 中文系统下 GBK 命令输出（如 `cmd.exe` 错误信息）在 UTF-8 环境中乱码
 - **网页获取**（`fetch_web_page`）仅接受单个公开 HTTP(S) URL。HTML 会先清理脚本、样式、表单和页面框架，再由一次无工具、无历史的专用子代理提取正文；完整 HTML 不会返回主 Agent
 - **Todo 工具**不访问工作区，也不需要审批。`todo_write` 的 `operations` 按顺序执行并整体提交，支持 `create`、`update`、`set_status`、`delete`；任一操作失败时不会保存整批修改
-- **用户提问**（`ask_user`）在桌面端逐题显示 Fluent 弹窗，在 CLI 逐题提示输入；每题默认等待 5 分钟，超时、取消或空输入会跳过当前题并继续后续问题。
+- **用户提问**（`ask_user`）在桌面端以会话内的 Fluent 卡片逐题展示，不遮挡上下文，也不会超时自动跳过。可选择预置选项或自由输入，支持返回上一题修改，最后统一提交；空答案不能提交，需明确点击“跳过此题”。Enter 换行，Ctrl/Cmd + Enter 提交当前题（输入法组词期间不提交）。等待期间可滚动查阅上下文、点击“定位问题”返回，或终止任务；切换会话会保留本次请求的草稿与进度。提交后保留只读问答摘要，终止或重启后未完成的请求显示为已中断，不自动恢复执行。命令审批弹窗不受影响。在 CLI 仍逐题提示输入，保留提示中明确标注的 5 分钟超时与空输入跳过行为。
   - Todo 使用唯一 `id` 和可选 `parent_id` 组成多层结构；完成/重开父项会级联整棵子树，父项状态也会根据直接子项自动汇总
   - 持久化状态只有 `pending` 和 `completed`；工具输入中的 `in_progress` 会兼容归一化为 `pending`
   - 模型应在每个阶段完成后及时更新对应项目，不使用重复的 `pending` 表示“开始执行”；无实际变化的批次返回 `changed:false` 且不增加 revision

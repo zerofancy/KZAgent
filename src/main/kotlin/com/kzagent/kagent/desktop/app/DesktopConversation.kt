@@ -51,6 +51,8 @@ import com.kzagent.kagent.desktop.ui.TerminalFocusState
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
 import com.kzagent.kagent.desktop.terminal.terminalPanelHeight
 import com.kzagent.kagent.llm.AgentMessage
+import io.github.composefluent.component.Text as FluentText
+import io.github.composefluent.component.Button as FluentButton
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,6 +128,8 @@ internal fun DesktopConversation(
     onSend: (SessionData, String) -> Unit,
 ) {
     val session = sessionManager.activeSession()
+    val pendingQuestion = session.messages.firstOrNull { it.userQuestions?.waiting == true }?.userQuestions
+    var locateQuestionRequest by remember(session.id) { mutableIntStateOf(0) }
     val terminal = terminalManager.stateFor(session.id)
     val composerFocus = remember { FocusRequester() }
     var focusComposerRequest by remember { mutableIntStateOf(0) }
@@ -136,7 +140,7 @@ internal fun DesktopConversation(
         if (!terminal.visible) focusComposerRequest++
     }
     LaunchedEffect(focusComposerRequest) {
-        if (focusComposerRequest > 0) composerFocus.requestFocus()
+        if (focusComposerRequest > 0 && pendingQuestion == null) composerFocus.requestFocus()
     }
     Box(
         modifier = Modifier
@@ -191,9 +195,19 @@ internal fun DesktopConversation(
                                 messages = session.messages,
                                 workspace = session.workspace,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
+                                locateQuestionRequest = locateQuestionRequest,
                             )
                             Spacer(Modifier.height(12.dp))
-                            Composer(
+                            if (pendingQuestion != null) {
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FluentText("请在会话中的提问卡片中回答")
+                                    FluentButton(onClick = { locateQuestionRequest++ }) { FluentText("定位问题") }
+                                    FluentButton(onClick = {
+                                        session.currentJob?.cancel()
+                                        session.status = "正在终止..."
+                                    }) { FluentText("终止任务") }
+                                }
+                            } else Composer(
                                 input = state.input,
                                 isBusy = session.isBusy,
                                 enabled = !state.deletingSkill && sessionManager.projectDataAvailable,

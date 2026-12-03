@@ -96,6 +96,7 @@ class SessionManager internal constructor(
         questions.map { com.kzagent.kagent.tools.UserQuestionAnswer(null) }
     },
     private val createRuntime: ((SessionData, AgentObserver) -> AgentRuntime)? = null,
+    private val sessionQuestionPrompter: ((SessionData) -> UserQuestionPrompter)? = null,
     private val projectRepository: ProjectRepository = FileProjectRepository(
         sessionsRoot.resolveSibling(if (sessionsRoot == AppDataDir.sessionsRoot()) "projects.json" else "${sessionsRoot.fileName}.projects.json"),
     ),
@@ -416,7 +417,7 @@ class SessionManager internal constructor(
                 created = createRuntime?.invoke(session, observer) ?: AgentRuntimeFactory.create(
                     workspace = session.workspace,
                     approvalPolicy = approvalPolicy,
-                    userQuestionPrompter = userQuestionPrompter,
+                    userQuestionPrompter = sessionQuestionPrompter?.invoke(session) ?: userQuestionPrompter,
                     observer = observer,
                     sessionFile = session.sessionFile,
                     modelSelection = session.modelSelection,

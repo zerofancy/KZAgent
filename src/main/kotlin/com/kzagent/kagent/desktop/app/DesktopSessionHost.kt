@@ -21,7 +21,7 @@ internal fun KZAgentDesktopApp(
     val state = remember { DesktopSessionUiState(initialWorkspace) }
     val scope = rememberCoroutineScope()
     val sessionManager = remember {
-        SessionManager(state.approvalPolicy, userQuestionPrompter = state.userQuestionPrompter)
+        SessionManager(state.approvalPolicy, sessionQuestionPrompter = state::userQuestionPrompter)
     }
     val terminalManager = remember {
         SessionTerminalManager(factory = { workspace ->

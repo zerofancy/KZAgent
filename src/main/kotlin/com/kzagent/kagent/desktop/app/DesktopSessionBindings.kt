@@ -99,7 +99,6 @@ internal fun DesktopSessionDialogs(
     val activeSessionForDialogs = sessionManager.sessions.getOrNull(sessionManager.activeSessionIndex)
     SessionDialogs(
         pendingApprovals = state.pendingApprovals,
-        pendingUserQuestions = state.pendingUserQuestions,
         showCompressConfirm = state.showCompressConfirm,
         onDismissCompressConfirm = { state.showCompressConfirm = false },
         onCompress = {

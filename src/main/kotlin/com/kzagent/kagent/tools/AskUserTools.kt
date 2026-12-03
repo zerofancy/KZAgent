@@ -43,22 +43,25 @@ class AskUserTools(private val prompter: UserQuestionPrompter) {
         }.toString())
     }))
 
-    private fun parseQuestions(args: kotlinx.serialization.json.JsonObject): List<UserQuestion> {
-        val array = args["questions"] as? JsonArray ?: throw IllegalArgumentException("questions must be an array.")
-        require(array.isNotEmpty()) { "questions must not be empty." }
-        return array.mapIndexed { index, raw ->
-            val item = raw.jsonObject
-            val question = (item["question"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-            require(question.isNotEmpty()) { "questions[$index].question is required." }
-            val options = (item["options"] as? JsonArray).orEmpty()
-            require(options.size <= 3) { "questions[$index].options must contain at most 3 items." }
-            UserQuestion(question, options.mapIndexed { optionIndex, optionRaw ->
-                val option = optionRaw.jsonObject
-                val label = (option["label"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                val description = (option["description"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-                require(label.isNotEmpty() && description.isNotEmpty()) { "questions[$index].options[$optionIndex] requires label and description." }
-                UserQuestionOption(label, description)
-            })
+    internal companion object {
+        // Shared with desktop history projection so restored cards validate exactly like live requests.
+        fun parseQuestions(args: kotlinx.serialization.json.JsonObject): List<UserQuestion> {
+            val array = args["questions"] as? JsonArray ?: throw IllegalArgumentException("questions must be an array.")
+            require(array.isNotEmpty()) { "questions must not be empty." }
+            return array.mapIndexed { index, raw ->
+                val item = raw.jsonObject
+                val question = (item["question"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                require(question.isNotEmpty()) { "questions[$index].question is required." }
+                val options = (item["options"] as? JsonArray).orEmpty()
+                require(options.size <= 3) { "questions[$index].options must contain at most 3 items." }
+                UserQuestion(question, options.mapIndexed { optionIndex, optionRaw ->
+                    val option = optionRaw.jsonObject
+                    val label = (option["label"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    val description = (option["description"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    require(label.isNotEmpty() && description.isNotEmpty()) { "questions[$index].options[$optionIndex] requires label and description." }
+                    UserQuestionOption(label, description)
+                })
+            }
         }
     }
 }

@@ -59,6 +59,18 @@ class MessageListScrollBehaviorTest {
     }
 
     @Test
+    fun `a pending question does not pull the reader away from history`() {
+        assertEquals(MessageListScrollBehavior.NONE,
+            messageListScrollBehavior("a", "a", 8, 9, followingBottom = false, hasPendingQuestion = true))
+        assertEquals(MessageListScrollBehavior.ANIMATE_TO_BOTTOM,
+            messageListScrollBehavior("a", "a", 8, 9, followingBottom = true, hasPendingQuestion = true))
+        assertEquals(MessageListScrollBehavior.NONE,
+            messageListScrollBehavior("a", "a", 9, 9, followingBottom = true, hasPendingQuestion = true))
+        assertEquals(MessageListScrollBehavior.JUMP_TO_BOTTOM,
+            messageListScrollBehavior("a", "b", 8, 9, followingBottom = false, hasPendingQuestion = true))
+    }
+
+    @Test
     fun `compose unknown scroll range is not treated as measured`() {
         assertFalse(isMeasuredMessageScrollRange(Int.MAX_VALUE))
         assertTrue(isMeasuredMessageScrollRange(0))

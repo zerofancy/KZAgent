@@ -6,7 +6,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.kzagent.kagent.desktop.NewSessionDraft
 import com.kzagent.kagent.desktop.PendingApproval
-import com.kzagent.kagent.desktop.PendingUserQuestions
+import com.kzagent.kagent.desktop.DisplayMessage
+import com.kzagent.kagent.desktop.SessionData
+import com.kzagent.kagent.desktop.UserQuestionState
+import java.time.Instant
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.tools.ApprovalDecision
 import com.kzagent.kagent.tools.ApprovalPolicy
@@ -24,7 +27,6 @@ internal class DesktopSessionUiState(initialWorkspace: Path) {
     var draft by mutableStateOf(NewSessionDraft(initialWorkspace))
     var input by mutableStateOf("")
     val pendingApprovals = mutableStateListOf<PendingApproval>()
-    val pendingUserQuestions = mutableStateListOf<PendingUserQuestions>()
     var showDeleteConfirmIndex by mutableStateOf(-1)
     var showRenameDialogIndex by mutableStateOf(-1)
     var renameText by mutableStateOf("")
@@ -59,15 +61,15 @@ internal class DesktopSessionUiState(initialWorkspace: Path) {
         }
     }
 
-    val userQuestionPrompter = UserQuestionPrompter { questions ->
+    fun userQuestionPrompter(session: SessionData) = UserQuestionPrompter { questions ->
         suspendCancellableCoroutine { continuation ->
-            lateinit var pending: PendingUserQuestions
-            pending = PendingUserQuestions(questions) { answers ->
-                pendingUserQuestions.remove(pending)
+            val pending = UserQuestionState(session.id, questions, onComplete = { answers ->
                 if (continuation.isActive) continuation.resume(answers)
-            }
-            continuation.invokeOnCancellation { pendingUserQuestions.remove(pending) }
-            pendingUserQuestions.add(pending)
+            })
+            // Keep the card in the timeline after completion/cancellation, but never keep it interactive.
+            continuation.invokeOnCancellation { pending.interrupt() }
+            session.messages.add(DisplayMessage("user_question", "向用户提问",
+                timestampMillis = Instant.now().toEpochMilli(), userQuestions = pending))
         }
     }
 }
