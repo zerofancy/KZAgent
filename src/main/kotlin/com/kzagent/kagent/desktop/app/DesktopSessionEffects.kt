@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.update.DesktopUpdateState
 import java.nio.file.Path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ internal fun DesktopSessionEffects(
     instanceCoordinator: DesktopSingleInstanceCoordinator,
     activateWindow: () -> Unit,
     terminalManager: SessionTerminalManager,
+    updateState: DesktopUpdateState,
 ) {
     LaunchedEffect(settingsState.savedConfig?.providers, state.draft.model) {
         val selected = state.draft.model ?: return@LaunchedEffect
@@ -30,8 +32,9 @@ internal fun DesktopSessionEffects(
         }
     }
 
-    DisposableEffect(sessionManager, settingsState, terminalManager) {
+    DisposableEffect(sessionManager, settingsState, terminalManager, updateState) {
         onDispose {
+            updateState.close()
             terminalManager.close()
             sessionManager.close()
             settingsState.close()

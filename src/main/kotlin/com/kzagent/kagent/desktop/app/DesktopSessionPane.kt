@@ -15,6 +15,7 @@ import com.kzagent.kagent.desktop.NewSessionScreen
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.update.DesktopUpdateSnapshot
 import com.kzagent.kagent.desktop.SettingsPanel
 import com.kzagent.kagent.desktop.McpPanel
 import com.kzagent.kagent.desktop.SkillsPanel
@@ -31,6 +32,9 @@ internal fun DesktopSessionPane(
     settingsState: DesktopSessionSettingsState,
     scope: CoroutineScope,
     terminalManager: SessionTerminalManager,
+    updateSnapshot: DesktopUpdateSnapshot,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onSend: (SessionData, String) -> Unit,
 ) {
     if (state.showMcp) {
@@ -75,6 +79,9 @@ internal fun DesktopSessionPane(
             commandInstallMessage = settingsState.commandInstallMessage,
             commandInstallFailed = settingsState.commandInstallFailed,
             onInstallCommand = { settingsState.installUserCommand() },
+            updateSnapshot = updateSnapshot,
+            onCheckUpdates = onCheckUpdates,
+            onOpenUpdateDialog = onOpenUpdateDialog,
             onSave = settingsState::saveSettings,
             onCancel = {
                 if (settingsState.savedConfig != null) {

@@ -4,11 +4,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.kzagent.kagent.desktop.KZAgentFluentTheme
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.update.DesktopUpdateDialog
+import com.kzagent.kagent.desktop.update.DesktopUpdateState
 import java.nio.file.Path
 
 @Composable
@@ -17,6 +21,7 @@ internal fun KZAgentDesktopApp(
     openStartupWorkspace: Boolean,
     instanceCoordinator: DesktopSingleInstanceCoordinator,
     activateWindow: () -> Unit,
+    exitApplication: () -> Unit,
 ) {
     val state = remember { DesktopSessionUiState(initialWorkspace) }
     val scope = rememberCoroutineScope()
@@ -29,6 +34,8 @@ internal fun KZAgentDesktopApp(
             createDesktopTerminal(workspace)
         })
     }
+    val updateState = remember { DesktopUpdateState(scope = scope) }
+    val updateSnapshot by updateState.state.collectAsState()
     val settingsState = rememberDesktopSessionSettingsState(
         sessionManager = sessionManager,
         scope = scope,
@@ -39,19 +46,39 @@ internal fun KZAgentDesktopApp(
 
     DesktopSessionEffects(
         state, sessionManager, settingsState, initialWorkspace,
-        openStartupWorkspace, instanceCoordinator, activateWindow, terminalManager,
+        openStartupWorkspace, instanceCoordinator, activateWindow, terminalManager, updateState,
     )
 
     KZAgentFluentTheme {
         DesktopSessionNavigation(state, sessionManager, scope, initialWorkspace) {
             Column(Modifier.fillMaxSize()) {
                 ProjectLoadStatus(state, sessionManager, scope, initialWorkspace)
-                DesktopSessionPane(state, sessionManager, settingsState, scope, terminalManager) { session, text ->
+                DesktopSessionPane(
+                    state = state,
+                    sessionManager = sessionManager,
+                    settingsState = settingsState,
+                    scope = scope,
+                    terminalManager = terminalManager,
+                    updateSnapshot = updateSnapshot,
+                    onCheckUpdates = updateState::checkForUpdates,
+                    onOpenUpdateDialog = updateState::openUpdateDialog,
+                ) { session, text ->
                     sendDesktopSessionMessage(state, sessionManager, settingsState, scope, session, text)
                 }
             }
         }
         DesktopSessionDialogs(state, sessionManager, scope, terminalManager)
         ProjectDialogs(state, sessionManager, scope)
+        DesktopUpdateDialog(
+            snapshot = updateSnapshot,
+            onStartDownload = updateState::startDownload,
+            onCancelDownload = updateState::cancelDownload,
+            onOpenInBrowser = updateState::openDownloadInBrowser,
+            onInstallLinuxDeb = updateState::installDownloadedLinuxDeb,
+            onRevealFile = updateState::revealDownloadedFile,
+            onOpenFile = updateState::openDownloadedFile,
+            onDismiss = updateState::dismissUpdateDialog,
+            onExitApplication = exitApplication,
+        )
     }
 }

@@ -147,7 +147,7 @@ Windows 安装包使用固定的升级 UUID，并允许新构建的相同版本�
 .\gradlew.bat packageReleaseExe
 ```
 
-产物位于 `build/compose/binaries/main-release/exe/`。`packageReleaseExe` 生成的是安装器；安装后的应用程序位于安装目录中的 `KZAgent.exe`。发布新版本时仍应同步提升 `build.gradle.kts` 中的 `windowsPackageVersion`，相同版本覆盖仅用于修复构建或重复安装。
+产物位于 `build/compose/binaries/main-release/exe/`。`packageReleaseExe` 生成的是安装器；安装后的应用程序位于安装目录中的 `KZAgent.exe`。发布新版本时应同步提升 `build.gradle.kts` 中的 `appVersionName` 与递增的数值 `appVersionCode`（用于应用内更新比对），相同版本覆盖仅用于修复构建或重复安装。
 
 ---
 
@@ -175,6 +175,7 @@ Windows 安装包使用固定的升级 UUID，并允许新构建的相同版本�
 - 折叠侧栏时，会话显示 2～3 字短标签（默认“新会话 N”显示为“会N”），当前会话保留 Fluent 选中指示条，运行中的会话显示独立圆点；悬停或键盘聚焦可查看完整名称、项目路径和运行状态。
 - NavigationView 底部提供**设置面板**入口；展开侧栏时，重命名和删除按钮默认隐藏，鼠标悬停到某个会话行才会在其右侧显示
 - 设置面板可将 `kza` 安装为当前用户的全局命令；应用只维护用户级命令目录和 PATH，不修改系统级 PATH
+- 设置面板提供**应用更新**区（默认对接 `https://zp.ntutn.top`，软件内部名 `kzagent`），仅在手动点击「检查更新」时请求更新服务，不在启动时自动联网。发现新版本后通过 Fluent 更新弹窗展示版本对比、更新说明与校验状态，支持应用内流式下载与 SHA-256 / SHA-512 校验、取消清理以及系统浏览器下载回退；Linux DEB 支持直接调用系统提权安装（不支持时自动回退保存至用户下载目录），Windows EXE 与 macOS DMG 支持打开安装包或所在目录。本地联调可通过 `-Dkzagent.updater.baseUrl=...`、`-Dkzagent.updater.software=...` 与 `-Dkzagent.updater.allowInsecureHttp=true` 覆盖默认服务地址。
 - 主聊天页右侧提供默认折叠的**会话侧边栏**，收纳审批模式下拉菜单、上下文进度与 Todo 面板，并由顶部图标按钮切换显隐
 - 会话顶部提供紧凑的 Fluent 图标按钮，用于展开/收起右侧工具栏和底部终端；实心图标表示已展开，线框表示已收起，悬停显示操作提示。点击终端图标或按「Ctrl + 反引号」打开 BossTerm 底部终端；首次展开从当前会话工作区启动 Shell。每个会话拥有独立的终端标签，点击「＋」创建新 Shell，可分别运行服务、测试等任务；新标签总是从会话工作区启动，不继承其他标签的当前目录。标签优先按可用宽度收缩，放不下时提供可拖拽的横向滚动条；切换和缩放窗口时保持选中标签完整可见，新建、重启和折叠按钮固定在右侧。拖拽分隔线调整高度；窗口高度不足时暂时隐藏面板，进程继续运行。
 - 标签栏直接从标签开始，右侧提供新建、重启当前终端和折叠按钮，支持连续创建、关闭和切换标签。折叠保留全部标签和进程；标签上的「×」结束对应终端，启动中或运行中关闭 / 重启需要确认。Shell 自然退出后保留输出和退出码，可显式重启。关闭最后一个标签后保留空面板，可点击「新建终端」重新创建；再次展开不会自动启动 Shell。清理失败保留标签及资源归属，并提供「重试清理」。
@@ -548,7 +549,8 @@ MIMOCODE_API_KEY=sk-mimo-xxxxxxxxxxxx   # JSON 中未配置 MiMo Code 时生效
 | **Gradle** | 构建工具 |
 | **kotlinx-coroutines** | 异步编程（协程） |
 | **kotlinx-serialization 1.11.0** | JSON 序列化/反序列化 |
-| **OkHttp 4.12.0** | Provider API 与静态网页的可取消网络请求、受控重定向和压缩传输 |
+| **OkHttp 5.5.1** | Provider API 与静态网页的可取消网络请求、受控重定向和压缩传输 |
+| **KMP Updater v0.5.0** | 桌面端更新检测、应用内流式下载、SHA-256/SHA-512 校验与 Linux DEB 安装 |
 | **Jsoup 1.22.2** | HTML/XML 解析、清理和链接解析 |
 | **DeepSeek / OpenRouter API** (OpenAI 兼容) | 可切换的 LLM 推理后端与模型目录 |
 

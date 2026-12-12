@@ -163,6 +163,12 @@ fun runDesktopApp(
                                 restoreWindowInForeground(frame)
                             }
                         },
+                        exitApplication = {
+                            SwingUtilities.invokeLater {
+                                frame.dispose()
+                                closed.countDown()
+                            }
+                        },
                     )
                 }
             }

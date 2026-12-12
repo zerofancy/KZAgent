@@ -14,8 +14,11 @@ plugins {
     alias(libs.plugins.compose.desktop.keep.kit)
 }
 
+val appVersionName = "1.0.2"
+val appVersionCode = 1L
+
 group = "com.kzagent"
-version = "1.0.2"
+version = appVersionName
 
 tasks.withType<JavaExec>().configureEach {
     standardInput = System.`in`
@@ -23,7 +26,7 @@ tasks.withType<JavaExec>().configureEach {
 
 val isMacOs = System.getProperty("os.name").lowercase().contains("mac")
 val isWindows = System.getProperty("os.name").lowercase().contains("windows")
-val windowsPackageVersion = "1.0.2"
+val windowsPackageVersion = appVersionName
 val windowsUpgradeUuid = "ca802488-32a0-4ea6-9d9f-d0d6b7c30f64"
 
 fun desktopRenderingJvmArgs(): List<String> = buildList {
@@ -71,6 +74,7 @@ dependencies {
     // migrated yet; application dialogs use Compose Fluent's ContentDialog.
     implementation(libs.compose.fluent)
     implementation(libs.compose.fluent.icons.extended)
+    implementation(libs.kmp.updater)
     implementation(libs.bossterm.compose) {
         // This release publishes a macOS ARM runtime dependency even for other hosts.
         // Keep native Skiko selection owned by compose.desktop.currentOs above.
@@ -237,6 +241,35 @@ if (isWindows) {
             binaryVariant = "main-release",
         )
     }
+}
+
+val generatedAppMetadataDir = layout.buildDirectory.dir("generated/resources/appMetadata")
+val generateAppVersionMetadata = tasks.register("generateAppVersionMetadata") {
+    val outputFile = generatedAppMetadataDir.map { it.file("com/kzagent/kagent/app-version.properties") }
+    val versionNameValue = appVersionName
+    val versionCodeValue = appVersionCode
+    inputs.property("versionName", versionNameValue)
+    inputs.property("versionCode", versionCodeValue)
+    outputs.file(outputFile)
+    doLast {
+        val file = outputFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            """
+            versionName=$versionNameValue
+            versionCode=$versionCodeValue
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
+sourceSets.named("main") {
+    resources.srcDir(generatedAppMetadataDir)
+}
+
+tasks.named("processResources") {
+    dependsOn(generateAppVersionMetadata)
 }
 
 tasks.test {

@@ -37,6 +37,13 @@ import com.kzagent.kagent.config.ModelSelection
 import com.kzagent.kagent.config.ModelDescriptor
 import com.kzagent.kagent.config.ProviderConfig
 import com.kzagent.kagent.config.ProviderKind
+import com.kzagent.kagent.desktop.update.DesktopUpdateSnapshot
+import com.kzagent.kagent.desktop.update.DesktopUpdateTargetResolution
+import com.kzagent.kagent.desktop.update.LinuxDebInstallUiState
+import com.kzagent.kagent.desktop.update.UpdateCheckUiState
+import com.kzagent.kagent.desktop.update.UpdateDownloadUiState
+import com.kzagent.kagent.desktop.update.formatUpdateByteSize
+import com.kzagent.kagent.desktop.update.updateSettingsButtonPresentation
 import com.kzagent.kagent.tools.ApprovalMode
 import io.github.composefluent.FluentTheme
 import io.github.composefluent.background.Layer
@@ -47,6 +54,8 @@ import io.github.composefluent.component.ContentDialog
 import io.github.composefluent.component.ContentDialogButton
 import io.github.composefluent.component.InfoBar
 import io.github.composefluent.component.InfoBarSeverity
+import io.github.composefluent.component.ProgressRing
+import io.github.composefluent.component.ProgressRingSize
 import io.github.composefluent.component.RadioButton
 import io.github.composefluent.component.Text
 import io.github.composefluent.component.TextField
@@ -91,6 +100,9 @@ fun SettingsPanel(
     commandInstallMessage: String? = null,
     commandInstallFailed: Boolean = false,
     onInstallCommand: () -> Unit = {},
+    updateSnapshot: DesktopUpdateSnapshot? = null,
+    onCheckUpdates: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
     onSave: (AppConfig) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -397,6 +409,14 @@ fun SettingsPanel(
                     }
                 }
 
+                updateSnapshot?.let { snapshot ->
+                    AppUpdateSettingsSection(
+                        snapshot = snapshot,
+                        onCheckUpdates = onCheckUpdates,
+                        onOpenUpdateDialog = onOpenUpdateDialog,
+                    )
+                }
+
                 (errorMessage ?: saveError)?.let { message ->
                     InfoBar(
                         title = { Text("无法保存设置") },
@@ -489,6 +509,137 @@ fun SettingsPanel(
 private fun slugify(value: String): String = value.lowercase()
     .replace(Regex("[^a-z0-9]+"), "-")
     .trim('-')
+
+@Composable
+private fun AppUpdateSettingsSection(
+    snapshot: DesktopUpdateSnapshot,
+    onCheckUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+) {
+    val buttonPresentation = updateSettingsButtonPresentation(snapshot)
+    SettingsSection(
+        title = "应用更新",
+        description = "手动检查 KZAgent 新版本，支持应用内下载校验与浏览器下载回退。",
+    ) {
+        val versionLine = when (val support = snapshot.platformSupport) {
+            is DesktopUpdateTargetResolution.Supported -> {
+                "当前版本：${snapshot.currentVersion.versionName}（Build ${snapshot.currentVersion.versionCode}）" +
+                    " · ${support.target.os.name} ${support.target.arch.name} · ${support.packageType}"
+            }
+            is DesktopUpdateTargetResolution.Unsupported -> {
+                "当前版本：${snapshot.currentVersion.versionName}（Build ${snapshot.currentVersion.versionCode}） · ${support.reason}"
+            }
+        }
+        Text(
+            versionLine,
+            style = FluentTheme.typography.caption,
+            color = FluentTheme.colors.text.text.secondary,
+        )
+        if (snapshot.platformSupport is DesktopUpdateTargetResolution.Supported) {
+            Text(
+                "更新服务：${snapshot.platformSupport.config.baseUrl}（${snapshot.platformSupport.config.software}）",
+                style = FluentTheme.typography.caption,
+                color = FluentTheme.colors.text.text.secondary,
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = {
+                    if (buttonPresentation.openProgressDialog) {
+                        onOpenUpdateDialog()
+                    } else {
+                        onCheckUpdates()
+                    }
+                },
+                disabled = buttonPresentation.disabled,
+            ) {
+                if (buttonPresentation.showSpinner) {
+                    ProgressRing(size = ProgressRingSize.Small)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(buttonPresentation.text)
+            }
+            val release = snapshot.activeRelease
+            if (release != null && !buttonPresentation.openProgressDialog) {
+                AccentButton(onClick = onOpenUpdateDialog) {
+                    Text("查看新版本 ${release.version.name}")
+                }
+            }
+        }
+
+        when (val check = snapshot.checkState) {
+            UpdateCheckUiState.Idle,
+            UpdateCheckUiState.Checking,
+            -> Unit
+            is UpdateCheckUiState.UpToDate -> {
+                InfoBar(
+                    title = { Text("已是最新版本") },
+                    message = {
+                        Text(
+                            "当前版本 ${snapshot.currentVersion.versionName}（Build ${snapshot.currentVersion.versionCode}）已是最新，" +
+                                "服务端最新版本：${check.latestVersion.name}（Build ${check.latestVersion.code}）。",
+                        )
+                    },
+                    severity = InfoBarSeverity.Success,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            UpdateCheckUiState.NoMatchingPackage -> {
+                InfoBar(
+                    title = { Text("暂未找到匹配安装包") },
+                    message = {
+                        Text("更新服务尚未发布适用于当前平台与包类型的安装包；这不代表当前已是最新版本。")
+                    },
+                    severity = InfoBarSeverity.Warning,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            is UpdateCheckUiState.Available -> {
+                val summary = when (val download = snapshot.downloadState) {
+                    is UpdateDownloadUiState.Downloading -> {
+                        val total = download.totalBytes?.takeIf { it > 0L }
+                        if (total != null) {
+                            "正在后台下载：${formatUpdateByteSize(download.downloadedBytes)} / ${formatUpdateByteSize(total)}。"
+                        } else {
+                            "正在后台下载：已接收 ${formatUpdateByteSize(download.downloadedBytes)}。"
+                        }
+                    }
+                    UpdateDownloadUiState.Cancelling -> "正在取消下载并清理临时文件。"
+                    is UpdateDownloadUiState.Completed -> when (val install = snapshot.linuxInstallState) {
+                        LinuxDebInstallUiState.Installing -> "正在系统授权并安装 DEB 更新。"
+                        is LinuxDebInstallUiState.Installed -> "已安装 ${install.packageName}（${install.installedVersion}），请重启应用。"
+                        is LinuxDebInstallUiState.SavedToDownloads -> "安装包已保存至下载目录：${install.savedPath}"
+                        LinuxDebInstallUiState.Cancelled -> "已取消系统安装授权，可重新打开弹窗重试。"
+                        is LinuxDebInstallUiState.Failed -> "安装失败：${install.message}"
+                        LinuxDebInstallUiState.Idle -> "安装包 ${download.file.fileName} 已下载完成，点击「查看新版本」继续。"
+                    }
+                    is UpdateDownloadUiState.Failed -> "上次下载失败：${download.message}"
+                    UpdateDownloadUiState.Idle -> {
+                        "${check.release.distributionTitle.ifBlank { check.release.packageName }}（Build ${check.release.version.code}）可下载更新。"
+                    }
+                }
+                InfoBar(
+                    title = { Text("发现新版本 ${check.release.version.name}") },
+                    message = { Text(summary) },
+                    severity = InfoBarSeverity.Informational,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            is UpdateCheckUiState.Failed -> {
+                InfoBar(
+                    title = { Text("检查更新失败") },
+                    message = { Text(check.message) },
+                    severity = InfoBarSeverity.Critical,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
 
 
 
