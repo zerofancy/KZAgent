@@ -1,5 +1,6 @@
 package com.kzagent.kagent.desktop
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,13 +39,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
+import io.github.composefluent.FluentTheme
+import io.github.composefluent.background.Layer
 import io.github.composefluent.component.Icon as FluentIcon
 import io.github.composefluent.component.SubtleButton
+import io.github.composefluent.component.Text as FluentText
 import io.github.composefluent.icons.Icons
 import io.github.composefluent.icons.regular.ArrowDown
 import io.github.composefluent.icons.regular.ArrowUp
 import io.github.composefluent.icons.regular.Copy
+import java.awt.Desktop
 import kotlinx.coroutines.launch
 import java.nio.file.Path
 import java.time.Instant
@@ -219,7 +227,16 @@ internal fun MessageRow(index: Int, message: DisplayMessage, messages: MutableLi
             if (message.collapsible && message.collapsed) {
                 Text(collapsedLabel, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else MessageContent(message, workspace)
+            } else {
+                MessageContent(message, workspace)
+                if (message.annotations.isNotEmpty() || message.webSearchUsage?.hasUsage == true) {
+                    Spacer(Modifier.height(10.dp))
+                    WebSearchCitationsSection(
+                        annotations = message.annotations,
+                        webSearchUsage = message.webSearchUsage,
+                    )
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(Modifier.align(Alignment.Bottom)) {
@@ -234,6 +251,117 @@ internal fun MessageRow(index: Int, message: DisplayMessage, messages: MutableLi
                     modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebSearchCitationsSection(
+    annotations: List<UrlCitation>,
+    webSearchUsage: WebSearchUsage?,
+) {
+    val usageSummary = formatWebSearchUsageSummary(webSearchUsage)
+    Layer(
+        modifier = Modifier.fillMaxWidth(),
+        shape = FluentTheme.shapes.control,
+        color = FluentTheme.colors.background.layer.alt,
+        border = BorderStroke(1.dp, FluentTheme.colors.stroke.card.default),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (annotations.isNotEmpty()) {
+                    FluentText(
+                        text = "参考来源（${annotations.size}）",
+                        style = FluentTheme.typography.bodyStrong,
+                        color = FluentTheme.colors.text.text.primary,
+                    )
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+                if (usageSummary != null) {
+                    FluentText(
+                        text = usageSummary,
+                        style = FluentTheme.typography.caption,
+                        color = FluentTheme.colors.text.text.secondary,
+                    )
+                }
+            }
+            annotations.forEachIndexed { index, citation ->
+                val safeUri = remember(citation.url) { parseSafeCitationUri(citation.url) }
+                val meta = listOfNotNull(
+                    citation.siteName?.takeIf(String::isNotBlank),
+                    citation.publishTime?.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .let { mod ->
+                            if (safeUri != null) {
+                                mod.clickable {
+                                    runCatching {
+                                        if (
+                                            Desktop.isDesktopSupported() &&
+                                            Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)
+                                        ) {
+                                            Desktop.getDesktop().browse(safeUri)
+                                        }
+                                    }
+                                }
+                            } else {
+                                mod
+                            }
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        FluentText(
+                            text = "[${index + 1}]",
+                            style = FluentTheme.typography.caption,
+                            color = FluentTheme.colors.fillAccent.default,
+                        )
+                        FluentText(
+                            text = formatCitationDisplayTitle(citation),
+                            style = FluentTheme.typography.body,
+                            color = if (safeUri != null) {
+                                FluentTheme.colors.fillAccent.default
+                            } else {
+                                FluentTheme.colors.text.text.primary
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (meta.isNotEmpty()) {
+                        FluentText(
+                            text = meta,
+                            style = FluentTheme.typography.caption,
+                            color = FluentTheme.colors.text.text.secondary,
+                            modifier = Modifier.padding(start = 24.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FluentText(
+                        text = citation.url,
+                        style = FluentTheme.typography.caption,
+                        color = FluentTheme.colors.text.text.secondary,
+                        modifier = Modifier.padding(start = 24.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

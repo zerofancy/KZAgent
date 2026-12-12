@@ -11,12 +11,14 @@ import com.kzagent.kagent.agent.SessionWriter
 import com.kzagent.kagent.config.AppDataDir
 import com.kzagent.kagent.config.AppConfigLoader
 import com.kzagent.kagent.config.ModelSelection
+import com.kzagent.kagent.config.ProviderKind
 import com.kzagent.kagent.llm.OpenAiCompatibleClient
 import com.kzagent.kagent.skill.SkillRegistry
 import com.kzagent.kagent.skill.readSkillTool
 import com.kzagent.kagent.tools.ApprovalPolicy
 import com.kzagent.kagent.tools.AskUserTools
 import com.kzagent.kagent.tools.LocalTools
+import com.kzagent.kagent.tools.MimoWebSearchService
 import com.kzagent.kagent.tools.ModeApprovalPolicy
 import com.kzagent.kagent.tools.ModelApprovalAgent
 import com.kzagent.kagent.tools.PathGuard
@@ -24,6 +26,7 @@ import com.kzagent.kagent.tools.TodoTools
 import com.kzagent.kagent.tools.ToolRegistry
 import com.kzagent.kagent.tools.WebContentExtractor
 import com.kzagent.kagent.tools.WebPageService
+import com.kzagent.kagent.tools.WebSearchTools
 import com.kzagent.kagent.tools.UserQuestionPrompter
 import com.kzagent.kagent.todo.TodoFiles
 import com.kzagent.kagent.todo.TodoSnapshot
@@ -91,7 +94,19 @@ object AgentRuntimeFactory {
         val skillToolRegistry = skillRegistry?.let { ToolRegistry(listOf(it.readSkillTool())) }
             ?: ToolRegistry(emptyList())
         val mcp = McpRuntime(pathGuard.root, effectiveApprovalPolicy)
-        val baseTools = localTools + TodoTools(todoStore).registry() + AskUserTools(userQuestionPrompter).registry() + skillToolRegistry
+        // Only MiMo currently provides a server-side web_search plugin; register it as an
+        // explicit tool so the agent decides when to search instead of searching every turn.
+        val webSearchEnabled = providerConfig.kind == ProviderKind.MIMOCODE
+        val webSearchToolRegistry = if (webSearchEnabled) {
+            WebSearchTools(MimoWebSearchService(model)).registry()
+        } else {
+            ToolRegistry(emptyList())
+        }
+        val baseTools = localTools +
+            webSearchToolRegistry +
+            TodoTools(todoStore).registry() +
+            AskUserTools(userQuestionPrompter).registry() +
+            skillToolRegistry
         val agent = CodingAgent(
             model = model,
             tools = baseTools,
@@ -102,6 +117,7 @@ object AgentRuntimeFactory {
                 userPrompt = config.userPrompt,
                 rootInstructions = rootInstructions,
                 skillSummaries = skillSummaries,
+                webSearchEnabled = webSearchEnabled,
             ),
             sessionWriter = writer,
             observer = observer,

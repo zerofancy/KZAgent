@@ -78,6 +78,8 @@ KZAgent 的核心思想是让大语言模型（LLM）通过工具调用（Tool C
 
 `kind` 支持 `DEEPSEEK`、`OPENROUTER`、`MIMOCODE`（小米 MiMo Code，默认端点 `https://api.xiaomimimo.com/v1`）以及 `OPENAI_COMPATIBLE`（任意 OpenAI 兼容端点，通过 `GET {baseUrl}/models` 获取模型列表）。`id` 是每个 Provider 的唯一标识，用于持久化会话的模型选择。
 
+> **MiMo 服务端联网搜索说明：** 当且仅当使用 `MIMOCODE` Provider 时，KZAgent 会向 Agent 自动注册显式 `web_search` 工具，由模型按需主动调用；调用时通过隔离的单轮 MiMo 服务端检索请求（`force_search: true`，`max_keyword: 3`，默认 `limit: 3`）返回摘要、引用来源与搜索用量，避免普通编码与工具循环轮次隐式重复联网。使用前请先在 [MiMo 控制台插件管理页](https://mimo.mi.com/platform/console/plugin) 开通 Web Search 插件（该插件按调用次数独立计费，未开通时工具会返回明确提示）。其他 Provider 暂不注册该工具。
+
 也可以通过环境变量提供，且当 JSON 中未配置对应 Provider 时生效：
 
 ```bash

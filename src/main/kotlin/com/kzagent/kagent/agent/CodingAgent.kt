@@ -3,6 +3,8 @@ package com.kzagent.kagent.agent
 import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.AssistantReply
 import com.kzagent.kagent.llm.ChatModel
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.tools.ToolQuota
 import com.kzagent.kagent.tools.ToolRegistry
 import com.kzagent.kagent.tools.ToolResult
@@ -93,8 +95,25 @@ class CodingAgent(
         }
         sessionWriter.append(messages.last())
         var contextTokens = 0
+        val turnCitations = linkedMapOf<String, UrlCitation>()
+        var turnWebSearchUsage: WebSearchUsage? = null
         val answer = try {
-            runInternal(system, messages, turnTools, toolNotice()) { contextTokens = it }
+            runInternal(
+                system = system,
+                messages = messages,
+                tools = turnTools,
+                runtimeNotice = toolNotice(),
+                onTokens = { contextTokens = it },
+                onWebSearchMetadata = { annotations, usage ->
+                    annotations.forEach { citation ->
+                        val existing = turnCitations[citation.url]
+                        turnCitations[citation.url] = existing?.mergeWith(citation) ?: citation
+                    }
+                    if (usage != null && usage.hasUsage) {
+                        turnWebSearchUsage = turnWebSearchUsage?.plus(usage) ?: usage
+                    }
+                },
+            )
         } finally {
             // A stop, failure or quota exit must not leave an Assistant without all its results.
             val repaired = completeToolResults(messages)
@@ -113,6 +132,8 @@ class CodingAgent(
             history = messages.toList(),
             totalTokens = contextTokens,
             quotaConsumed = quota.totalConsumed,
+            annotations = turnCitations.values.toList(),
+            webSearchUsage = turnWebSearchUsage,
         )
     }
 
@@ -122,6 +143,7 @@ class CodingAgent(
         tools: ToolRegistry,
         runtimeNotice: String?,
         onTokens: (Int) -> Unit = {},
+        onWebSearchMetadata: (List<UrlCitation>, WebSearchUsage?) -> Unit = { _, _ -> },
     ): String {
         var contextTokens = 0
         var loopCount = 0
@@ -133,7 +155,7 @@ class CodingAgent(
             val contextMessages = buildModelContextMessages(
                 system = system,
                 messages = messages,
-                quotaWarning = buildQuotaWarning().takeIf { quota.isLow },
+                quotaWarning = buildQuotaWarning(hasWebSearch = tools.get("web_search") != null).takeIf { quota.isLow },
                 todoReminder = buildTodoReminder().takeIf { todoReminderInjected },
                 runtimeNotice = runtimeNotice,
             )
@@ -143,9 +165,16 @@ class CodingAgent(
                 todoToolCalled = todoToolCalled,
                 reminderInjected = todoReminderInjected,
             )
-            val assistant = AgentMessage.Assistant(reply.content, reply.toolCalls.map { call ->
-                call.copy(argumentsJson = tools.get(call.name)?.sanitizeArguments?.invoke(call.argumentsJson) ?: call.argumentsJson)
-            }, reply.reasoningContent)
+            val assistant = AgentMessage.Assistant(
+                content = reply.content,
+                toolCalls = reply.toolCalls.map { call ->
+                    call.copy(argumentsJson = tools.get(call.name)?.sanitizeArguments?.invoke(call.argumentsJson) ?: call.argumentsJson)
+                },
+                reasoningContent = reply.reasoningContent,
+                annotations = reply.annotations,
+                webSearchUsage = reply.webSearchUsage?.takeIf { it.hasUsage },
+            )
+            onWebSearchMetadata(assistant.annotations, assistant.webSearchUsage)
             val reportedTotalTokens = reply.totalTokens?.takeIf { it > 0 }
             val reportedPromptTokens = reply.promptTokens?.takeIf { it > 0 }
             val replyContextTokens = when {
@@ -159,7 +188,9 @@ class CodingAgent(
             messages += assistant
             sessionWriter.append(assistant, tokens = contextTokens)
 
-            reply.content?.takeIf { it.isNotBlank() }?.let { observer.onAssistantMessage(it) }
+            reply.content?.takeIf { it.isNotBlank() }?.let {
+                observer.onAssistantMessage(it, assistant.annotations, assistant.webSearchUsage)
+            }
 
             if (reply.toolCalls.isEmpty()) {
                 todoStore?.clearIfAllCompleted()
@@ -322,6 +353,13 @@ class CodingAgent(
                             appendLine("--- Assistant ---")
                             appendLine(msg.content.take(2000))
                         }
+                        if (msg.annotations.isNotEmpty()) {
+                            val sources = msg.annotations.take(5).joinToString("; ") { citation ->
+                                val label = citation.title?.takeIf(String::isNotBlank)
+                                if (label != null) "$label (${citation.url})" else citation.url
+                            }
+                            appendLine("[Web sources: $sources]")
+                        }
                         if (msg.toolCalls.isNotEmpty()) {
                             appendLine("[Tool calls: ${msg.toolCalls.joinToString(", ") { it.name }}]")
                         }
@@ -414,6 +452,7 @@ fun estimateContextTokens(messages: List<AgentMessage>): Int =
             is AgentMessage.ScopedInstruction ->
                 message.sourcePath.length + message.scopePath.length + message.content.length
             is AgentMessage.User -> message.content.length
+            // annotations and webSearchUsage are excluded because they are never sent back to the model API.
             is AgentMessage.Assistant -> message.content.orEmpty().length +
                 message.toolCalls.sumOf { it.name.length + it.argumentsJson.length } +
                 message.reasoningContent.orEmpty().length
@@ -453,6 +492,8 @@ data class AgentRunResult(
     val history: List<AgentMessage>,
     val totalTokens: Int = 0,
     val quotaConsumed: Int = 0,
+    val annotations: List<UrlCitation> = emptyList(),
+    val webSearchUsage: WebSearchUsage? = null,
 )
 
 interface AgentObserver {
@@ -460,19 +501,27 @@ interface AgentObserver {
     suspend fun onContextCompressionCompleted(estimatedTokens: Int) = Unit
     suspend fun onModelRequest(turn: Int) = Unit
     suspend fun onAssistantMessage(content: String) = Unit
+    suspend fun onAssistantMessage(
+        content: String,
+        annotations: List<UrlCitation>,
+        webSearchUsage: WebSearchUsage?,
+    ) = onAssistantMessage(content)
     suspend fun onToolCallStarted(name: String, argsJson: String) = Unit
     suspend fun onToolResult(name: String, result: ToolResult) = Unit
 }
 
 object NoOpAgentObserver : AgentObserver
 
-private fun buildQuotaWarning(): String = buildString {
+private fun buildQuotaWarning(hasWebSearch: Boolean = false): String = buildString {
     appendLine("=== 配额提醒 ===")
     appendLine("工具调用消耗积分，不同操作成本不同：")
     appendLine("- 读操作（list_files, read_file, search_text）: 1 积分")
     appendLine("- 写操作（apply_patch）: 2 积分")
     appendLine("- 终端操作（run_command）: 5 积分")
     appendLine("- 静态网页获取（fetch_web_page）: 5 积分")
+    if (hasWebSearch) {
+        appendLine("- 联网搜索（web_search）: 5 积分")
+    }
     appendLine("- Todo 规划（todo_read, todo_write）: 0 积分")
     appendLine()
     append("剩余积分较少，请评估任务进度：")

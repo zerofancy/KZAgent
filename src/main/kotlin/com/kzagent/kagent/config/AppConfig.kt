@@ -89,7 +89,8 @@ data class AppConfig(
         const val DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
         const val DEFAULT_PROVIDER_ID = "deepseek"
         const val DEFAULT_MODEL = "deepseek-v4-pro"
-        const val DEFAULT_MIMO_MODEL = "mimo-v2.5-pro"
+        // mimo-v2.5-pro 已于 2026-10-21 下线，模型名失效会导致新会话直接报错。
+        const val DEFAULT_MIMO_MODEL = "mimo-v2.6-pro"
         const val DEFAULT_SENSITIVE_PATH_PROTECTION = false
         const val DEFAULT_CONTEXT_WINDOW_SIZE = 1_000_000
         val DEFAULT_APPROVAL_MODE = ApprovalMode.AUTO

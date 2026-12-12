@@ -58,6 +58,27 @@ class SessionWriter(
                         }
                     }))
                     message.reasoningContent?.let { put("reasoning_content", it) }
+                    if (message.annotations.isNotEmpty()) {
+                        put("annotations", JsonArray(message.annotations.map { citation ->
+                            buildJsonObject {
+                                put("type", "url_citation")
+                                put("url", citation.url)
+                                citation.title?.let { put("title", it) }
+                                citation.summary?.let { put("summary", it) }
+                                citation.siteName?.let { put("site_name", it) }
+                                citation.publishTime?.let { put("publish_time", it) }
+                                citation.logoUrl?.let { put("logo_url", it) }
+                                citation.startIndex?.let { put("start_index", it) }
+                                citation.endIndex?.let { put("end_index", it) }
+                            }
+                        }))
+                    }
+                    message.webSearchUsage?.takeIf { it.hasUsage }?.let { usage ->
+                        put("web_search_usage", buildJsonObject {
+                            put("tool_usage", usage.toolUsage)
+                            put("page_usage", usage.pageUsage)
+                        })
+                    }
                 }
                 is AgentMessage.Tool -> {
                     put("tool_call_id", message.toolCallId)

@@ -37,6 +37,10 @@ sealed class AgentMessage {
         val toolCalls: List<ModelToolCall> = emptyList(),
         /** Thinking-mode chain-of-thought; MiMo requires passing it back in later requests. */
         val reasoningContent: String? = null,
+        /** Server-side web search citations returned alongside the assistant response. */
+        val annotations: List<UrlCitation> = emptyList(),
+        /** Provider-reported server-side web search usage for this response. */
+        val webSearchUsage: WebSearchUsage? = null,
     ) : AgentMessage() {
         override val role: String = "assistant"
     }
@@ -57,12 +61,59 @@ data class ModelToolCall(
     val argumentsJson: String,
 )
 
+@Serializable
+data class UrlCitation(
+    val url: String,
+    val title: String? = null,
+    val summary: String? = null,
+    @SerialName("site_name")
+    val siteName: String? = null,
+    @SerialName("publish_time")
+    val publishTime: String? = null,
+    @SerialName("logo_url")
+    val logoUrl: String? = null,
+    @SerialName("start_index")
+    val startIndex: Int? = null,
+    @SerialName("end_index")
+    val endIndex: Int? = null,
+) {
+    /** Fills missing metadata when later streaming chunks repeat the same URL. */
+    fun mergeWith(other: UrlCitation): UrlCitation = UrlCitation(
+        url = url,
+        title = title?.takeIf(String::isNotBlank) ?: other.title?.takeIf(String::isNotBlank),
+        summary = summary?.takeIf(String::isNotBlank) ?: other.summary?.takeIf(String::isNotBlank),
+        siteName = siteName?.takeIf(String::isNotBlank) ?: other.siteName?.takeIf(String::isNotBlank),
+        publishTime = publishTime?.takeIf(String::isNotBlank) ?: other.publishTime?.takeIf(String::isNotBlank),
+        logoUrl = logoUrl?.takeIf(String::isNotBlank) ?: other.logoUrl?.takeIf(String::isNotBlank),
+        startIndex = startIndex ?: other.startIndex,
+        endIndex = endIndex ?: other.endIndex,
+    )
+}
+
+@Serializable
+data class WebSearchUsage(
+    @SerialName("tool_usage")
+    val toolUsage: Int = 0,
+    @SerialName("page_usage")
+    val pageUsage: Int = 0,
+) {
+    val hasUsage: Boolean
+        get() = toolUsage > 0 || pageUsage > 0
+
+    operator fun plus(other: WebSearchUsage): WebSearchUsage = WebSearchUsage(
+        toolUsage = toolUsage + other.toolUsage,
+        pageUsage = pageUsage + other.pageUsage,
+    )
+}
+
 data class AssistantReply(
     val content: String?,
     val toolCalls: List<ModelToolCall> = emptyList(),
     val reasoningContent: String? = null,
     val totalTokens: Int? = null,
     val promptTokens: Int? = null,
+    val annotations: List<UrlCitation> = emptyList(),
+    val webSearchUsage: WebSearchUsage? = null,
 )
 
 interface ChatModel {
@@ -100,6 +151,8 @@ data class ResponseUsage(
     val completionTokens: Int = 0,
     @SerialName("total_tokens")
     val totalTokens: Int = 0,
+    @SerialName("web_search_usage")
+    val webSearchUsage: WebSearchUsage? = null,
 )
 
 @Serializable
@@ -112,6 +165,63 @@ data class ResponseMessage(
     val content: String? = null,
     @SerialName("tool_calls")
     val toolCalls: List<ResponseToolCall>? = null,
+    val annotations: List<ResponseAnnotation>? = null,
+)
+
+@Serializable
+data class ResponseAnnotation(
+    val type: String? = null,
+    val url: String? = null,
+    val title: String? = null,
+    val summary: String? = null,
+    @SerialName("site_name")
+    val siteName: String? = null,
+    @SerialName("publish_time")
+    val publishTime: String? = null,
+    @SerialName("logo_url")
+    val logoUrl: String? = null,
+    @SerialName("start_index")
+    val startIndex: Int? = null,
+    @SerialName("end_index")
+    val endIndex: Int? = null,
+    @SerialName("url_citation")
+    val urlCitation: ResponseUrlCitation? = null,
+) {
+    /**
+     * Supports both MiMo's flat url_citation shape and OpenAI's nested url_citation shape.
+     */
+    fun toUrlCitation(): UrlCitation? {
+        if (type != null && type != "url_citation") return null
+        val nested = urlCitation
+        val resolvedUrl = (url ?: nested?.url)?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        return UrlCitation(
+            url = resolvedUrl,
+            title = (title ?: nested?.title)?.trim()?.takeIf(String::isNotEmpty),
+            summary = (summary ?: nested?.summary)?.trim()?.takeIf(String::isNotEmpty),
+            siteName = (siteName ?: nested?.siteName)?.trim()?.takeIf(String::isNotEmpty),
+            publishTime = (publishTime ?: nested?.publishTime)?.trim()?.takeIf(String::isNotEmpty),
+            logoUrl = (logoUrl ?: nested?.logoUrl)?.trim()?.takeIf(String::isNotEmpty),
+            startIndex = startIndex ?: nested?.startIndex,
+            endIndex = endIndex ?: nested?.endIndex,
+        )
+    }
+}
+
+@Serializable
+data class ResponseUrlCitation(
+    val url: String? = null,
+    val title: String? = null,
+    val summary: String? = null,
+    @SerialName("site_name")
+    val siteName: String? = null,
+    @SerialName("publish_time")
+    val publishTime: String? = null,
+    @SerialName("logo_url")
+    val logoUrl: String? = null,
+    @SerialName("start_index")
+    val startIndex: Int? = null,
+    @SerialName("end_index")
+    val endIndex: Int? = null,
 )
 
 @Serializable
@@ -143,6 +253,7 @@ internal data class StreamError(
 @Serializable
 internal data class ChunkChoice(
     val delta: ChunkDelta = ChunkDelta(),
+    val message: ResponseMessage? = null,
     @SerialName("finish_reason")
     val finishReason: String? = null,
 )
@@ -154,6 +265,7 @@ internal data class ChunkDelta(
     val reasoningContent: String? = null,
     @SerialName("tool_calls")
     val toolCalls: List<ChunkToolCallDelta>? = null,
+    val annotations: List<ResponseAnnotation>? = null,
 )
 
 @Serializable

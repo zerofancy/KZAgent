@@ -298,7 +298,7 @@ class DeepSeekClientTest {
             val client = OpenAiCompatibleClient(
                 "mimo",
                 ProviderConfig("mimo", "MiMo Code", ProviderKind.MIMOCODE, "sk-mimo-test-secret", server.url("/").toString()),
-                ModelSelection("mimo", "mimo-v2.5-pro"),
+                ModelSelection("mimo", "mimo-v2.6-pro"),
             )
 
             val first = client.chat(listOf(AgentMessage.User("hi")), emptyList())
@@ -347,6 +347,155 @@ class DeepSeekClientTest {
             }.jsonObject
             assertEquals(null, assistantJson["reasoning_content"])
         }
+    }
+
+    @Test
+    fun mimoDoesNotImplicitlyInjectWebSearchIntoOrdinaryToolRequests() = runBlocking {
+        MockWebServer().use { server ->
+            repeat(2) {
+                server.enqueue(
+                    MockResponse()
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"),
+                )
+            }
+            val client = OpenAiCompatibleClient(
+                "mimo",
+                ProviderConfig("mimo", "MiMo Code", ProviderKind.MIMOCODE, "sk-mimo-test-secret", server.url("/").toString()),
+                ModelSelection("mimo", "mimo-v2.6-pro"),
+            )
+            val localTool = buildJsonObject { put("type", "function") }
+
+            // 1. Main conversation with local tools -> must NOT implicitly append web_search
+            client.chat(listOf(AgentMessage.User("list files")), listOf(localTool))
+            // 2. Explicit isolated web_search call -> forwards MiMo web_search tool definition
+            client.chat(listOf(AgentMessage.User("latest news")), listOf(mimoWebSearchToolDefinition(maxKeyword = 3, limit = 2)))
+
+            val mainBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val mainTools = mainBody["tools"]?.jsonArray.orEmpty()
+            assertEquals(1, mainTools.size)
+            assertEquals("function", mainTools.single().jsonObject["type"]?.jsonPrimitive?.content)
+            assertEquals("auto", mainBody["tool_choice"]?.jsonPrimitive?.content)
+
+            val searchBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val searchTools = searchBody["tools"]?.jsonArray.orEmpty()
+            assertEquals(1, searchTools.size)
+            assertEquals("web_search", searchTools.single().jsonObject["type"]?.jsonPrimitive?.content)
+            assertEquals("true", searchTools.single().jsonObject["force_search"]?.jsonPrimitive?.content)
+            assertEquals("3", searchTools.single().jsonObject["max_keyword"]?.jsonPrimitive?.content)
+            assertEquals("2", searchTools.single().jsonObject["limit"]?.jsonPrimitive?.content)
+            assertEquals("auto", searchBody["tool_choice"]?.jsonPrimitive?.content)
+        }
+    }
+
+    @Test
+    fun nonMimoProvidersDoNotInjectWebSearchTool() = runBlocking {
+        MockWebServer().use { server ->
+            val providers = listOf(
+                ProviderConfig("deepseek", "DeepSeek", ProviderKind.DEEPSEEK, "sk-ds-test", server.url("/").toString()),
+                ProviderConfig("openrouter", "OpenRouter", ProviderKind.OPENROUTER, "sk-or-test", server.url("/").toString()),
+                ProviderConfig("custom", "Custom", ProviderKind.OPENAI_COMPATIBLE, "sk-custom-test", server.url("/").toString()),
+            )
+            val localTool = buildJsonObject { put("type", "function") }
+
+            for (provider in providers) {
+                server.enqueue(
+                    MockResponse()
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"),
+                )
+                OpenAiCompatibleClient(provider.id, provider, ModelSelection(provider.id, "test-model")).use { client ->
+                    client.chat(listOf(AgentMessage.User("hi")), listOf(localTool))
+                }
+                val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                val tools = body["tools"]?.jsonArray.orEmpty()
+                assertEquals(1, tools.size, "Unexpected extra tools for ${provider.kind}")
+                assertEquals("function", tools.single().jsonObject["type"]?.jsonPrimitive?.content)
+            }
+        }
+    }
+
+    @Test
+    fun parsesStreamingAnnotationsAndWebSearchUsage() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        """
+                        data: {"choices":[{"delta":{"annotations":[{"type":"url_citation","url":"https://example.com/a","title":"Article A","site_name":"Example","publish_time":"2026-12-10"},{"type":"other","url":"https://ignored.example.com"}]}}]}
+
+                        data: {"choices":[{"delta":{"content":"结果如下","annotations":[{"type":"url_citation","url":"https://example.com/a","summary":"补充摘要"},{"type":"url_citation","url_citation":{"url":"https://example.com/b","title":"Article B","start_index":0,"end_index":4}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"web_search_usage":{"tool_usage":2,"page_usage":5}}}
+
+                        data: [DONE]
+                        """.trimIndent(),
+                    ),
+            )
+            val client = OpenAiCompatibleClient(
+                "mimo",
+                ProviderConfig("mimo", "MiMo Code", ProviderKind.MIMOCODE, "sk-mimo-test-secret", server.url("/").toString()),
+                ModelSelection("mimo", "mimo-v2.6-pro"),
+            )
+
+            val reply = client.chat(
+                listOf(AgentMessage.User("查新闻")),
+                listOf(buildJsonObject { put("type", "function") }),
+            )
+
+            assertEquals("结果如下", reply.content)
+            assertEquals(2, reply.annotations.size)
+            assertEquals("https://example.com/a", reply.annotations[0].url)
+            assertEquals("Article A", reply.annotations[0].title)
+            assertEquals("Example", reply.annotations[0].siteName)
+            assertEquals("2026-12-10", reply.annotations[0].publishTime)
+            assertEquals("补充摘要", reply.annotations[0].summary)
+            assertEquals("https://example.com/b", reply.annotations[1].url)
+            assertEquals("Article B", reply.annotations[1].title)
+            assertEquals(0, reply.annotations[1].startIndex)
+            assertEquals(4, reply.annotations[1].endIndex)
+            assertEquals(WebSearchUsage(toolUsage = 2, pageUsage = 5), reply.webSearchUsage)
+        }
+    }
+
+    @Test
+    fun mimoWebSearchDisabled400MapsToActionableMessage() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("""{"error":{"code":"400","message":"Param Incorrect","param":"web search tool found in the request body, but webSearchEnabled is false","type":""}}"""),
+            )
+            val client = OpenAiCompatibleClient(
+                "mimo",
+                ProviderConfig("mimo", "MiMo Code", ProviderKind.MIMOCODE, "sk-mimo-test-secret", server.url("/").toString()),
+                ModelSelection("mimo", "mimo-v2.6-pro"),
+            )
+
+            val error = assertFailsWith<ProviderApiException> {
+                client.chat(
+                    listOf(AgentMessage.User("查天气")),
+                    listOf(buildJsonObject { put("type", "function") }),
+                )
+            }
+
+            assertEquals(400, error.statusCode)
+            assertContains(error.message.orEmpty(), "联网搜索插件未开通")
+            assertContains(error.message.orEmpty(), MIMO_PLUGIN_CONSOLE_URL)
+        }
+    }
+
+    @Test
+    fun assistantHistoryOmitsAnnotationsAndWebSearchUsage() {
+        val message = AgentMessage.Assistant(
+            content = "回答内容",
+            annotations = listOf(UrlCitation(url = "https://example.com", title = "示例")),
+            webSearchUsage = WebSearchUsage(toolUsage = 1, pageUsage = 2),
+        )
+
+        val json = message.toOpenAiJson(includeReasoningContent = true)
+
+        assertEquals(null, json["annotations"])
+        assertEquals(null, json["web_search_usage"])
     }
 
     private fun testConfig(server: MockWebServer): AppConfig = AppConfig(

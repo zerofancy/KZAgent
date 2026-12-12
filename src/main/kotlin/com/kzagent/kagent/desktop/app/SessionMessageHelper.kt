@@ -7,6 +7,8 @@ import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.DisplayMessage
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.formatToolCallSummary
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.tools.ApprovalSource
 import com.kzagent.kagent.tools.ToolResult
 import kotlinx.coroutines.CancellationException
@@ -47,11 +49,20 @@ internal fun createAgentObserver(
             session.status = "请求模型（第 ${turn} 轮）..."
         }
         override suspend fun onAssistantMessage(content: String) {
+            onAssistantMessage(content, emptyList(), null)
+        }
+        override suspend fun onAssistantMessage(
+            content: String,
+            annotations: List<UrlCitation>,
+            webSearchUsage: WebSearchUsage?,
+        ) {
             session.messages.add(
                 DisplayMessage(
-                    "assistant",
-                    content,
-                    timestampMillis = Instant.now().toEpochMilli()
+                    role = "assistant",
+                    content = content,
+                    timestampMillis = Instant.now().toEpochMilli(),
+                    annotations = annotations,
+                    webSearchUsage = webSearchUsage?.takeIf { it.hasUsage },
                 )
             )
         }
@@ -79,6 +90,7 @@ internal fun createAgentObserver(
                     else -> "检查文件读取权限..."
                 }
                 "fetch_web_page" -> "正在获取并解析网页..."
+                "web_search" -> "正在联网搜索..."
                 "todo_read" -> "正在查看 Todo..."
                 "todo_write" -> "正在更新 Todo..."
                 "ask_user" -> "等待用户回答..."

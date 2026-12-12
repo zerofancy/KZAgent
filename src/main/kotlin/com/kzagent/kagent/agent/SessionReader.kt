@@ -2,10 +2,13 @@ package com.kzagent.kagent.agent
 
 import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.ModelToolCall
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -117,10 +120,14 @@ class SessionReader(private val sessionsDir: Path) {
                         argumentsJson = tcObj["arguments"]?.jsonPrimitive?.content.orEmpty(),
                     )
                 } ?: emptyList()
+                val annotations = parseAnnotations(obj)
+                val webSearchUsage = parseWebSearchUsage(obj)
                 AgentMessage.Assistant(
                     content = content,
                     toolCalls = toolCalls,
                     reasoningContent = reasoningContent,
+                    annotations = annotations,
+                    webSearchUsage = webSearchUsage,
                 )
             }
             "tool" -> AgentMessage.Tool(
@@ -131,6 +138,46 @@ class SessionReader(private val sessionsDir: Path) {
             )
             else -> throw IllegalArgumentException("Unknown role in session: $role")
         }
+    }
+
+    private fun parseAnnotations(obj: JsonObject): List<UrlCitation> {
+        val raw = runCatching { obj["annotations"]?.jsonArray }.getOrNull() ?: return emptyList()
+        return raw.mapNotNull { element ->
+            runCatching {
+                val item = element.jsonObject
+                val type = item["type"]?.jsonPrimitive?.contentOrNull
+                if (type != null && type != "url_citation") return@mapNotNull null
+                val nested = runCatching { item["url_citation"]?.jsonObject }.getOrNull()
+                val url = (item["url"]?.jsonPrimitive?.contentOrNull
+                    ?: nested?.get("url")?.jsonPrimitive?.contentOrNull)
+                    ?.trim()?.takeIf(String::isNotEmpty)
+                    ?: return@mapNotNull null
+                UrlCitation(
+                    url = url,
+                    title = (item["title"]?.jsonPrimitive?.contentOrNull
+                        ?: nested?.get("title")?.jsonPrimitive?.contentOrNull)?.trim()?.takeIf(String::isNotEmpty),
+                    summary = (item["summary"]?.jsonPrimitive?.contentOrNull
+                        ?: nested?.get("summary")?.jsonPrimitive?.contentOrNull)?.trim()?.takeIf(String::isNotEmpty),
+                    siteName = (item["site_name"]?.jsonPrimitive?.contentOrNull
+                        ?: nested?.get("site_name")?.jsonPrimitive?.contentOrNull)?.trim()?.takeIf(String::isNotEmpty),
+                    publishTime = (item["publish_time"]?.jsonPrimitive?.contentOrNull
+                        ?: nested?.get("publish_time")?.jsonPrimitive?.contentOrNull)?.trim()?.takeIf(String::isNotEmpty),
+                    logoUrl = (item["logo_url"]?.jsonPrimitive?.contentOrNull
+                        ?: nested?.get("logo_url")?.jsonPrimitive?.contentOrNull)?.trim()?.takeIf(String::isNotEmpty),
+                    startIndex = item["start_index"]?.jsonPrimitive?.intOrNull
+                        ?: nested?.get("start_index")?.jsonPrimitive?.intOrNull,
+                    endIndex = item["end_index"]?.jsonPrimitive?.intOrNull
+                        ?: nested?.get("end_index")?.jsonPrimitive?.intOrNull,
+                )
+            }.getOrNull()
+        }
+    }
+
+    private fun parseWebSearchUsage(obj: JsonObject): WebSearchUsage? {
+        val usageObj = runCatching { obj["web_search_usage"]?.jsonObject }.getOrNull() ?: return null
+        val toolUsage = usageObj["tool_usage"]?.jsonPrimitive?.intOrNull ?: 0
+        val pageUsage = usageObj["page_usage"]?.jsonPrimitive?.intOrNull ?: 0
+        return WebSearchUsage(toolUsage = toolUsage, pageUsage = pageUsage).takeIf { it.hasUsage }
     }
 
     private fun parseTime(obj: JsonObject): Long? {

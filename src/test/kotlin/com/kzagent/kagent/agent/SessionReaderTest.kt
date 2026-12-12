@@ -1,6 +1,8 @@
 package com.kzagent.kagent.agent
 
 import com.kzagent.kagent.llm.AgentMessage
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
@@ -96,6 +98,52 @@ class SessionReaderTest {
         val loaded = SessionReader(dir).loadFile(sessionFile)
 
         assertEquals(listOf(assistant), loaded)
+    }
+
+    @Test
+    fun webSearchAnnotationsAndUsageRoundTripThroughSessionJsonl() = runBlocking {
+        val dir = Files.createTempDirectory("kagent-web-search-session-test")
+        val sessionFile = dir.resolve("session.jsonl")
+        val assistant = AgentMessage.Assistant(
+            content = "天气晴朗",
+            annotations = listOf(
+                UrlCitation(
+                    url = "https://weather.example.com/beijing",
+                    title = "北京天气预报",
+                    summary = "今日晴",
+                    siteName = "气象网",
+                    publishTime = "2026-12-12",
+                    logoUrl = "https://weather.example.com/logo.png",
+                    startIndex = 0,
+                    endIndex = 4,
+                ),
+            ),
+            webSearchUsage = WebSearchUsage(toolUsage = 2, pageUsage = 3),
+        )
+
+        SessionWriter(sessionFile).append(assistant)
+        val loaded = SessionReader(dir).loadFile(sessionFile)
+
+        assertEquals(listOf(assistant), loaded)
+    }
+
+    @Test
+    fun legacySessionWithoutAnnotationsLoadsWithDefaults() {
+        val dir = Files.createTempDirectory("kagent-legacy-annotations-test")
+        val sessionFile = dir.resolve("session.jsonl")
+        Files.writeString(
+            sessionFile,
+            """
+            {"role":"user","content":"hi"}
+            {"role":"assistant","content":"hello","tool_calls":[]}
+            """.trimIndent() + "\n",
+        )
+
+        val loaded = SessionReader(dir).loadFile(sessionFile)
+
+        val assistant = assertIs<AgentMessage.Assistant>(loaded[1])
+        assertTrue(assistant.annotations.isEmpty())
+        assertEquals(null, assistant.webSearchUsage)
     }
 }
 

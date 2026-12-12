@@ -1,6 +1,7 @@
 package com.kzagent.kagent.cli
 
 import com.kzagent.kagent.AgentRuntimeFactory
+import com.kzagent.kagent.agent.AgentRunResult
 import com.kzagent.kagent.agent.SessionReader
 import com.kzagent.kagent.config.AppDataDir
 import com.kzagent.kagent.config.SecretRedactor
@@ -38,8 +39,8 @@ fun runCli(args: Array<String>): Int = runBlocking {
                 }
                 ensureCliConfiguration()
                 AgentRuntimeFactory.create(workspace, TerminalApprovalPolicy, TerminalUserQuestionPrompter).use { runtime ->
-                    val answer = runtime.agent.run(prompt)
-                    println(answer)
+                    val result = runtime.agent.runConversation(prompt)
+                    println(formatCliAnswer(result))
                 }
             }
             "chat" -> {
@@ -125,20 +126,41 @@ private suspend fun interactiveChat(
             prompt = input
         }
 
-        val answer = if (history != null) {
-            agent.run(prompt, history)
+        val result = if (history != null) {
+            agent.runConversation(prompt, history)
         } else {
-            agent.run(prompt)
+            agent.runConversation(prompt)
         }
 
         println()
         println("Assistant:")
-        println(answer)
+        println(formatCliAnswer(result))
 
         turn++
         reader.loadLatestHistory()?.let { loaded ->
             history = resumedHistory + loaded
         }
+    }
+}
+
+internal fun formatCliAnswer(result: AgentRunResult): String = buildString {
+    append(result.answer)
+    if (result.annotations.isNotEmpty()) {
+        appendLine()
+        appendLine()
+        appendLine("参考来源：")
+        result.annotations.forEachIndexed { index, citation ->
+            val title = citation.title?.takeIf(String::isNotBlank)
+            val line = if (title != null) "[${index + 1}] $title - ${citation.url}" else "[${index + 1}] ${citation.url}"
+            if (index > 0) appendLine()
+            append(line)
+        }
+    }
+    val usage = result.webSearchUsage?.takeIf { it.hasUsage }
+    if (usage != null) {
+        appendLine()
+        appendLine()
+        append("本次联网搜索：${usage.toolUsage} 次调用 / ${usage.pageUsage} 页")
     }
 }
 

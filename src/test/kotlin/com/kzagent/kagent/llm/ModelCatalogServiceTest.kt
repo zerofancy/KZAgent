@@ -75,8 +75,8 @@ class ModelCatalogServiceTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""
                 {"object":"list","data":[
-                  {"id":"mimo-v2.5-pro","object":"model","owned_by":"xiaomi"},
-                  {"id":"mimo-v2.5","object":"model","owned_by":"xiaomi"}
+                  {"id":"mimo-v2.6-pro","object":"model","owned_by":"xiaomi"},
+                  {"id":"mimo-v2.6-flash","object":"model","owned_by":"xiaomi"}
                 ]}
             """.trimIndent()))
             val provider = ProviderConfig(
@@ -84,12 +84,12 @@ class ModelCatalogServiceTest {
             )
             val config = AppConfig(
                 providers = listOf(provider),
-                defaultModel = ModelSelection("mimocode", "mimo-v2.5-pro"),
+                defaultModel = ModelSelection("mimocode", "mimo-v2.6-pro"),
             )
 
             val models = ModelCatalogService().loadProvider(config, config.providers.single())
 
-            assertEquals(setOf("mimo-v2.5-pro", "mimo-v2.5"), models.map { it.id }.toSet())
+            assertEquals(setOf("mimo-v2.6-pro", "mimo-v2.6-flash"), models.map { it.id }.toSet())
             assertTrue(models.all { it.providerName == "MiMo Code" })
             val request = server.takeRequest()
             assertEquals("/v1/models", request.path)

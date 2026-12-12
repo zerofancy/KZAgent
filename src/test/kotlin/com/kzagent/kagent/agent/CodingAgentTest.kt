@@ -4,6 +4,8 @@ import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.AssistantReply
 import com.kzagent.kagent.llm.ChatModel
 import com.kzagent.kagent.llm.ModelToolCall
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.tools.AlwaysApprovePolicy
 import com.kzagent.kagent.tools.LocalTools
 import com.kzagent.kagent.tools.PathGuard
@@ -307,6 +309,99 @@ class CodingAgentTest {
             }
             return AssistantReply(content = "continued")
         }
+    }
+
+    @Test
+    fun propagatesWebSearchAnnotationsAndUsageThroughObserverSessionAndResult() = runBlocking {
+        val dir = Files.createTempDirectory("kagent-web-search-agent-test")
+        Files.writeString(dir.resolve("sample.txt"), "hello")
+        val sessionFile = dir.resolve("session.jsonl")
+        val citation1 = UrlCitation(url = "https://example.com/1", title = "来源一")
+        val citation2 = UrlCitation(url = "https://example.com/2", title = "来源二")
+        val model = object : ChatModel {
+            var step = 0
+            override suspend fun chat(messages: List<AgentMessage>, tools: List<JsonObject>): AssistantReply {
+                step++
+                return if (step == 1) {
+                    AssistantReply(
+                        content = "先查看目录",
+                        toolCalls = listOf(ModelToolCall("call-1", "list_files", """{"path":"."}""")),
+                        annotations = listOf(citation1),
+                        webSearchUsage = WebSearchUsage(toolUsage = 1, pageUsage = 2),
+                    )
+                } else {
+                    AssistantReply(
+                        content = "最终结论",
+                        annotations = listOf(citation1, citation2),
+                        webSearchUsage = WebSearchUsage(toolUsage = 2, pageUsage = 3),
+                    )
+                }
+            }
+        }
+        val observed = mutableListOf<Triple<String, List<UrlCitation>, WebSearchUsage?>>()
+        val observer = object : AgentObserver {
+            override suspend fun onAssistantMessage(
+                content: String,
+                annotations: List<UrlCitation>,
+                webSearchUsage: WebSearchUsage?,
+            ) {
+                observed += Triple(content, annotations, webSearchUsage)
+            }
+        }
+        val agent = CodingAgent(
+            model = model,
+            tools = LocalTools(PathGuard(dir), AlwaysApprovePolicy).registry(),
+            promptBuilder = PromptBuilder(dir),
+            sessionWriter = SessionWriter(sessionFile),
+            observer = observer,
+        )
+
+        val result = agent.runConversation("查资料并列目录")
+
+        assertEquals("最终结论", result.answer)
+        assertEquals(listOf(citation1, citation2), result.annotations)
+        assertEquals(WebSearchUsage(toolUsage = 3, pageUsage = 5), result.webSearchUsage)
+        assertEquals(2, observed.size)
+        assertEquals(listOf(citation1), observed[0].second)
+        assertEquals(WebSearchUsage(toolUsage = 1, pageUsage = 2), observed[0].third)
+        assertEquals(listOf(citation1, citation2), observed[1].second)
+        assertEquals(WebSearchUsage(toolUsage = 2, pageUsage = 3), observed[1].third)
+
+        val reloaded = SessionReader(dir).loadFile(sessionFile).filterIsInstance<AgentMessage.Assistant>()
+        assertEquals(2, reloaded.size)
+        assertEquals(listOf(citation1), reloaded[0].annotations)
+        assertEquals(WebSearchUsage(toolUsage = 1, pageUsage = 2), reloaded[0].webSearchUsage)
+        assertEquals(listOf(citation1, citation2), reloaded[1].annotations)
+        assertEquals(WebSearchUsage(toolUsage = 2, pageUsage = 3), reloaded[1].webSearchUsage)
+    }
+
+    @Test
+    fun compressionIncludesWebSourcesAndTokenEstimateExcludesAnnotations() = runBlocking {
+        val dir = Files.createTempDirectory("kagent-web-search-compression-test")
+        val model = CompressionModel()
+        val agent = CodingAgent(
+            model = model,
+            tools = LocalTools(PathGuard(dir), AlwaysApprovePolicy).registry(),
+            promptBuilder = PromptBuilder(dir),
+            sessionWriter = SessionWriter(dir.resolve("session.jsonl")),
+        )
+        val plain = AgentMessage.Assistant("答案")
+        val withCitations = plain.copy(
+            annotations = listOf(UrlCitation(url = "https://example.com/spec", title = "官方文档")),
+            webSearchUsage = WebSearchUsage(toolUsage = 1, pageUsage = 4),
+        )
+        assertEquals(estimateContextTokens(listOf(plain)), estimateContextTokens(listOf(withCitations)))
+
+        val history = listOf(
+            AgentMessage.User("问个问题"),
+            withCitations,
+            AgentMessage.User("后续问题"),
+            AgentMessage.Assistant("后续回答"),
+        )
+        agent.compressHistory(history, keepLastN = 2)
+
+        val summaryPrompt = model.lastMessages.filterIsInstance<AgentMessage.User>().single().content
+        assertContains(summaryPrompt, "官方文档 (https://example.com/spec)")
     }
 
     private class FakeModel : ChatModel {

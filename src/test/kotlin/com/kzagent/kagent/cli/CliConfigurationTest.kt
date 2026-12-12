@@ -1,10 +1,13 @@
 package com.kzagent.kagent.cli
 
+import com.kzagent.kagent.agent.AgentRunResult
 import com.kzagent.kagent.config.AppConfig
 import com.kzagent.kagent.config.AppConfigLoader
 import com.kzagent.kagent.config.ConfigWriter
 import com.kzagent.kagent.config.MissingProviderConfigurationException
 import com.kzagent.kagent.config.ProviderKind
+import com.kzagent.kagent.llm.UrlCitation
+import com.kzagent.kagent.llm.WebSearchUsage
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -96,5 +99,33 @@ class CliConfigurationTest {
             )
         }
         assertFalse(output.any { "配置已保存" in it })
+    }
+
+    @Test
+    fun formatCliAnswerAppendsCitationsAndWebSearchUsageWhenPresent() {
+        val plain = AgentRunResult(answer = "普通回答", history = emptyList())
+        assertEquals("普通回答", formatCliAnswer(plain))
+
+        val withSearch = AgentRunResult(
+            answer = "联网回答",
+            history = emptyList(),
+            annotations = listOf(
+                UrlCitation(url = "https://example.com/1", title = "文章一"),
+                UrlCitation(url = "https://example.com/2"),
+            ),
+            webSearchUsage = WebSearchUsage(toolUsage = 2, pageUsage = 3),
+        )
+        assertEquals(
+            """
+            联网回答
+
+            参考来源：
+            [1] 文章一 - https://example.com/1
+            [2] https://example.com/2
+
+            本次联网搜索：2 次调用 / 3 页
+            """.trimIndent(),
+            formatCliAnswer(withSearch),
+        )
     }
 }
