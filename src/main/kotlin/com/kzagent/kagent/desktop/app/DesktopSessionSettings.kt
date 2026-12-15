@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.kzagent.kagent.config.AppConfig
 import com.kzagent.kagent.config.AppConfigLoader
+import com.kzagent.kagent.config.AotTrainingRun
 import com.kzagent.kagent.config.ConfigWriter
 import com.kzagent.kagent.config.ModelDescriptor
 import com.kzagent.kagent.config.ModelSelection
@@ -254,17 +255,24 @@ internal fun rememberDesktopSessionSettingsState(
     val state = remember {
         DesktopSessionSettingsState(sessionManager, scope, onDismiss, onSessionError)
     }
+    val isAotTrainingRun = remember { AotTrainingRun.isActive() }
     // Load configuration on startup; if API key is missing, open settings
     LaunchedEffect(Unit) {
-        state.loadInitialConfig(onConfigurationRequired)
+        if (isAotTrainingRun) {
+            state.loadInitialConfig(onConfigurationRequired) {
+                withContext(Dispatchers.IO) { AppConfigLoader.load(env = emptyMap()) }
+            }
+        } else {
+            state.loadInitialConfig(onConfigurationRequired)
+        }
     }
     // Check user command availability
     LaunchedEffect(state) {
         state.commandAvailability = state.checkCommandAvailability()
     }
     // Refresh models when providers change
-    LaunchedEffect(state.savedConfig?.providers) {
-        if (state.savedConfig != null) state.refreshModels()
+    LaunchedEffect(state.savedConfig?.providers, isAotTrainingRun) {
+        if (!isAotTrainingRun && state.savedConfig != null) state.refreshModels()
     }
     DisposableEffect(state) {
         onDispose { state.close() }

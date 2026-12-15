@@ -3,6 +3,7 @@ package com.kzagent.kagent.desktop
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,9 +23,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import io.github.composefluent.FluentTheme
+import io.github.composefluent.component.FontIconDefaults
 import io.github.composefluent.component.MenuItem
 import io.github.composefluent.component.NavigationDisplayMode
 import io.github.composefluent.ExperimentalFluentApi
@@ -331,7 +334,21 @@ private fun SessionNavigationLayout(
                     title = title,
                     backButton = {},
                     expandButton = {
-                        NavigationDefaults.ExpandedButton(onClick = { state.expanded = !state.expanded })
+                        // Windows 加载 Segoe Fluent Icons 时 FontIcon 走字形分支会丢失 contentDescription，
+                        // 且 Button 将 clickable 挂在内层 Row，因此在 icon 节点统一声明无障碍语义。
+                        val expandInteraction = remember { MutableInteractionSource() }
+                        NavigationDefaults.ExpandedButton(
+                            onClick = { state.expanded = !state.expanded },
+                            interaction = expandInteraction,
+                            icon = {
+                                FontIconDefaults.NavigationIcon(
+                                    interactionSource = expandInteraction,
+                                    modifier = Modifier.clearAndSetSemantics {
+                                        contentDescription = "Navigation"
+                                    },
+                                )
+                            },
+                        )
                     },
                 )
             },

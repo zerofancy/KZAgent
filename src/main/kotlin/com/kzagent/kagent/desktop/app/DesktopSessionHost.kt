@@ -4,16 +4,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
+import com.kzagent.kagent.config.AotTrainingRun
 import com.kzagent.kagent.desktop.KZAgentFluentTheme
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
 import com.kzagent.kagent.desktop.update.DesktopUpdateDialog
 import com.kzagent.kagent.desktop.update.DesktopUpdateState
 import java.nio.file.Path
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun KZAgentDesktopApp(
@@ -48,6 +52,15 @@ internal fun KZAgentDesktopApp(
         state, sessionManager, settingsState, initialWorkspace,
         openStartupWorkspace, instanceCoordinator, activateWindow, terminalManager, updateState,
     )
+
+    if (AotTrainingRun.isActive()) {
+        LaunchedEffect(Unit) {
+            // 等待若干帧渲染及启动初始化完成后自动退出，供 Gradle 插件落盘 AOT/AppCDS 归档。
+            repeat(5) { withFrameNanos { } }
+            delay(AotTrainingRun.DEFAULT_EXIT_DELAY_MILLIS)
+            exitApplication()
+        }
+    }
 
     KZAgentFluentTheme {
         DesktopSessionNavigation(state, sessionManager, scope, initialWorkspace) {

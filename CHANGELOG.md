@@ -1,5 +1,26 @@
 # 更新日志
 
+## 1.0.3 — 2026-12-16
+
+### 新增与改进
+
+- 升级核心依赖至最新稳定版：Kotlin 2.5.0、Compose Multiplatform 1.13.0、Compose Material 3 1.13.0、multiplatform-markdown-renderer 0.46.0、Coil 3.7.0、FileKit 0.17.1、Jsoup 1.24.1、kotlinx-serialization 1.13.0、BossTerm 1.2.185（PTY4J 0.14.0）及 MCP Java SDK 2.2.1。
+- Release 原生分发切换为 Gradle Toolchain 管理的 JDK 25 运行时并启用 Compose Desktop `AotMode.AotPrebuild`（支持通过 `-Pcompose.aot.mode` 切换），打包期自动执行隔离、无网络的短暂训练运行以生成并内置 `app.aot` 缓存，加速冷启动。
+- 桌面端接入基于 `kmp-updater` 与 Fluent UI 弹窗的应用内更新检查、下载校验与安装引导。
+- 为小米 MiMo Provider 接入显式 `web_search` 工具并将默认模型升级至 `mimo-v2.6-pro`。
+
+### 修复与兼容性
+
+- 修复 Windows 11 加载 Segoe Fluent Icons 字体时导航栏展开按钮缺失无障碍 `contentDescription` 的问题。
+- 为 BossTerm 1.2.185 的 `ProperTerminalKt` 补回 ProGuard `-keep,includecode` 保护，并为 MCP SDK 2.2.x 新增服务端 Servlet 传输包补充 `-dontwarn`。
+- 兼容无 `jmods/` 目录的 JDK 25 发行版（JEP 493）执行 ProGuard，并修复 Windows EXE 打包辅助任务与 JDK 25 AOT 运行时的衔接。
+- 编译字节码仍保持 JVM 21 目标，继续兼容现有配置文件、工具协议与 JSONL 会话格式。
+
+### 验证
+
+- 完整单元测试套件全部通过（含新增 `AotTrainingRunTest` 与 `AppUpdateConfigTest`）。
+- Windows Release 全链路实测通过：`verifyReleaseTerminal`、`verifyReleaseNativeCallbacks`、JDK 25 AOT 归档生成（`app.aot`）及 `packageReleaseExe`。
+
 ## 1.0.2 — 2026-12-04
 
 ### 改进

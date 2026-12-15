@@ -1,22 +1,33 @@
 package com.kzagent.kagent
 
 import com.kzagent.kagent.cli.runCli
-import com.kzagent.kagent.desktop.app.runDesktopApp
+import com.kzagent.kagent.config.AotTrainingRun
 import com.kzagent.kagent.config.FileKitPaths
+import com.kzagent.kagent.desktop.app.runDesktopApp
 import java.nio.file.Path
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     FileKitPaths.initialize()
-    when (val request = LaunchModeResolver.resolve(args)) {
-        is LaunchRequest.Desktop -> runDesktopApp(
-            initialWorkspace = request.initialWorkspace,
-            openStartupWorkspace = request.openStartupWorkspace,
-        )
-        is LaunchRequest.Cli -> {
-            WindowsParentConsole.attachIfNeeded()
-            exitProcess(runCli(request.args))
+    try {
+        when (val request = LaunchModeResolver.resolve(args)) {
+            is LaunchRequest.Desktop -> {
+                runDesktopApp(
+                    initialWorkspace = request.initialWorkspace,
+                    openStartupWorkspace = request.openStartupWorkspace,
+                )
+                if (AotTrainingRun.isActive()) {
+                    AotTrainingRun.cleanup()
+                    exitProcess(0)
+                }
+            }
+            is LaunchRequest.Cli -> {
+                WindowsParentConsole.attachIfNeeded()
+                exitProcess(runCli(request.args))
+            }
         }
+    } finally {
+        AotTrainingRun.cleanup()
     }
 }
 
@@ -49,9 +60,14 @@ object LaunchModeResolver {
         args: Array<String>,
         currentDirectory: Path = Path.of("").toAbsolutePath().normalize(),
         packagedAppPath: String? = System.getProperty("jpackage.app-path"),
+        aotTrainingRun: Boolean = AotTrainingRun.isActive(),
     ): LaunchRequest {
         val workspace = currentDirectory.toAbsolutePath().normalize()
         return when {
+            aotTrainingRun -> LaunchRequest.Desktop(
+                initialWorkspace = workspace,
+                openStartupWorkspace = false,
+            )
             args.firstOrNull() == "app" -> LaunchRequest.Desktop(
                 initialWorkspace = workspace,
                 openStartupWorkspace = true,

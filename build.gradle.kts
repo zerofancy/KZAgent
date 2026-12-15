@@ -1,5 +1,7 @@
+import org.jetbrains.compose.desktop.application.dsl.AotMode
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
+import org.jetbrains.compose.desktop.application.tasks.AbstractProguardTask
 import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
@@ -14,8 +16,8 @@ plugins {
     alias(libs.plugins.compose.desktop.keep.kit)
 }
 
-val appVersionName = "1.0.2"
-val appVersionCode = 1L
+val appVersionName = "1.0.3"
+val appVersionCode = 2L
 
 group = "com.kzagent"
 version = appVersionName
@@ -49,6 +51,31 @@ fun platformDesktopJvmArgs(): List<String> = buildList {
 }
 
 val jvmVersion = libs.versions.jvm.target.get()
+val packagingJvmVersion = libs.versions.jvm.packaging.get()
+
+// Default to JDK 25 AOT prebuild for Release distributions; allow overriding via
+// `-Pcompose.aot.mode=aot|appcds|appcds-auto|none` (e.g., headless builds without a display).
+val releaseAotMode: AotMode = when (
+    providers.gradleProperty("compose.aot.mode").orNull?.trim()?.lowercase()
+) {
+    null, "", "aot", "aot-prebuild" -> AotMode.AotPrebuild
+    "appcds", "appcds-prebuild" -> AotMode.AppCdsPrebuild
+    "appcds-auto" -> AotMode.AppCdsAuto
+    "none", "off", "false" -> AotMode.None
+    else -> error(
+        "Unsupported -Pcompose.aot.mode value. Expected one of: aot, appcds, appcds-auto, none.",
+    )
+}
+val releaseAotLogging: Boolean = providers.gradleProperty("compose.aot.logging")
+    .map(String::toBoolean)
+    .getOrElse(false)
+
+val packagingJavaHome = javaToolchains.launcherFor {
+    languageVersion.set(JavaLanguageVersion.of(packagingJvmVersion))
+}.map { it.metadata.installationPath.asFile.absolutePath }
+val compileJavaHome = javaToolchains.launcherFor {
+    languageVersion.set(JavaLanguageVersion.of(jvmVersion))
+}.map { it.metadata.installationPath.asFile.absolutePath }
 
 kotlin {
     compilerOptions {
@@ -63,12 +90,12 @@ java {
 }
 
 dependencies {
-    // compose.desktop.currentOs is the Compose plugin's platform-aware accessor: it resolves
-    // to the current-OS artifact (e.g. desktop-jvm-macos-arm64) which carries the matching
-    // Skiko native runtime. Using the plain Maven coordinate org.jetbrains.compose.desktop:desktop
-    // here would drop skiko-awt-runtime-<os>-<arch> (declared via Maven profiles, which Gradle
-    // ignores) and make the Compose window fail with "Cannot find libskiko-<os>-<arch>.dylib".
-    implementation(compose.desktop.currentOs)
+    // Compose 1.13+ replaces deprecated compose.desktop.currentOs with explicit UI/Foundation/Material
+    // coordinates carrying all desktop Skiko runtimes, pruning non-target binaries on packaging.
+    // Material (M2) is kept for BossTerm's compose UI components; KZAgent UI itself uses Compose Fluent.
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.compose.material)
     implementation(libs.material3)
     // Material 3 remains available for the markdown renderer and controls that have not
     // migrated yet; application dialogs use Compose Fluent's ContentDialog.
@@ -105,6 +132,8 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.kzagent.kagent.MainKt"
+        // Use JDK 25 for native distributions so Release builds can generate JDK 25 AOT caches.
+        javaHome = packagingJavaHome.get()
         jvmArgs += platformDesktopJvmArgs()
 
         nativeDistributions {
@@ -131,6 +160,23 @@ compose.desktop {
             // KeepKit handles dependency rules. These suppress warnings for our Fluent/Haze bridge.
             configurationFiles.from(project.file("compose-fluent.pro"))
         }
+        buildTypes.release.aot {
+            mode = releaseAotMode
+            logging = releaseAotLogging
+        }
+    }
+}
+
+afterEvaluate {
+    tasks.withType<AbstractProguardTask>().configureEach {
+        // Some JDK 25 distributions (e.g. Temurin with JEP 493) omit the `jmods` directory,
+        // which Compose's ProGuard task expects for `-libraryjars`. Fall back to the compile
+        // JDK toolchain (which matches jvmTarget and ships `jmods`) when packaging JDK has none.
+        // Configured in afterEvaluate so it runs after Compose's own task configuration.
+        val packagingHome = packagingJavaHome.get()
+        if (!File(packagingHome, "jmods").isDirectory) {
+            javaHome.set(compileJavaHome)
+        }
     }
 }
 
@@ -152,7 +198,7 @@ if (isWindows) {
         )
         val prepareCliRuntime = tasks.register("${customTaskName}CliRuntime") {
             dependsOn(appImageTaskName)
-            val source = File(System.getProperty("java.home"), "bin/java.exe")
+            val source = originalTask.flatMap { it.javaHome }.map { File(it, "bin/java.exe") }
             val destination = appImageDir.map {
                 it.file("runtime/bin/java.exe")
             }
@@ -160,11 +206,15 @@ if (isWindows) {
             outputs.file(destination)
 
             doLast {
-                check(source.isFile) { "java.exe was not found at $source" }
                 val output = destination.get().asFile
+                // When AOT/AppCDS is enabled, jlink preserves native commands so runtime/bin/java.exe
+                // already exists in the app image; avoid overwriting it after archive creation.
+                if (output.isFile) return@doLast
+                val sourceFile = source.get()
+                check(sourceFile.isFile) { "java.exe was not found at $sourceFile" }
                 output.parentFile.mkdirs()
                 Files.copy(
-                    source.toPath(),
+                    sourceFile.toPath(),
                     output.toPath(),
                     StandardCopyOption.REPLACE_EXISTING,
                 )

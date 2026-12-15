@@ -17,8 +17,8 @@ data class AppBuildVersion(
 
     companion object {
         private const val RESOURCE_PATH = "com/kzagent/kagent/app-version.properties"
-        const val FALLBACK_VERSION_CODE = 1L
-        const val FALLBACK_VERSION_NAME = "1.0.2"
+        const val FALLBACK_VERSION_CODE = 2L
+        const val FALLBACK_VERSION_NAME = "1.0.3"
 
         fun load(classLoader: ClassLoader = AppBuildVersion::class.java.classLoader): AppBuildVersion {
             val content = runCatching {

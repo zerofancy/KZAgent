@@ -1,6 +1,6 @@
 # KZAgent — Kotlin AI Coding Agent
 
-当前版本：**1.0.2** · [更新日志](<CHANGELOG.md>) · [正式发布](https://github.com/zerofancy/KZAgent/releases/latest)
+当前版本：**1.0.3** · [更新日志](<CHANGELOG.md>) · [正式发布](https://github.com/zerofancy/KZAgent/releases/latest)
 
 **KZAgent** 是一个用 **Kotlin/JVM + Compose Desktop** 构建的轻量级 AI 编程助手。它支持 **DeepSeek** 与 **OpenRouter** 的 OpenAI-compatible Chat Completions API，结合本地文件、命令执行和静态网页获取工具，提供可按会话切换 Provider/模型的桌面聊天界面，并保留 `ask` / `chat` 命令行模式及 `app` 桌面启动命令。
 
@@ -130,7 +130,9 @@ CLI 首次运行 `chat`（含无参数运行）或 `ask` 时，若缺少 Provide
 
 ### 3. 打包桌面应用
 
-Release 通过 JitPack 加载 [ComposeDesktopKeepKit](https://github.com/zerofancy/ComposeDesktopKeepKit) `v0.2.6`。插件按最终解析的依赖版本生成规则，覆盖 MCP SDK 及其传递依赖、JNA 的原生调用和回调生命周期，以及 BossTerm 1.2.183 的 `ProperTerminalKt` 方法体保护。应用侧保留 `compose-fluent.pro` 中针对 Fluent / Haze 二进制兼容性的警告抑制。
+Release 通过 JitPack 加载 [ComposeDesktopKeepKit](https://github.com/zerofancy/ComposeDesktopKeepKit) `v0.2.6`。插件按最终解析的依赖版本生成规则，覆盖 MCP SDK 及其传递依赖、JNA 的原生调用和回调生命周期。应用侧在 `compose-fluent.pro` 保留 Fluent / Haze 兼容性警告抑制、MCP SDK 2.2.x 新增服务端 Servlet 传输包的 `-dontwarn`，以及 BossTerm `ProperTerminalKt` 的 `-keep,includecode` 方法体保护。
+
+Release 原生分发默认使用 Gradle Toolchain 自动解析的 **JDK 25** 运行时，并在 Compose Multiplatform 1.13.0 下启用 **`AotMode.AotPrebuild`**（构建期自动执行隔离、无网络的短暂训练运行，生成并打包 `app.aot` 缓存以加速首次及后续冷启动）。在无图形界面的环境中构建时，Linux 可通过 `xvfb-run` 提供虚拟显示，或使用 `-Pcompose.aot.mode=appcds|appcds-auto|none` 切换/关闭 AOT 模式（并支持 `-Pcompose.aot.logging=true` 开启运行时 AOT 日志）。
 
 在 Linux 或 macOS 上运行以下命令。Windows 将 `./gradlew` 换成 `.\gradlew.bat`。
 
@@ -139,7 +141,7 @@ Release 通过 JitPack 加载 [ComposeDesktopKeepKit](https://github.com/zerofan
 ./gradlew verifyReleaseTerminal verifyReleaseNativeCallbacks keepKitReport
 ```
 
-`verifyReleaseTerminal` 检查优化后的终端渲染类字节码。实测 PTY 和桌面终端交互时，使用 Release 应用自带的 Java 21 运行时。`verifyReleaseNativeCallbacks` 检查 JNA 在垃圾回收后仍保持加载，并在 macOS 的图形环境中反复执行目录选择器使用的 AppKit 主线程回调。`keepKitReport` 输出依赖匹配报告及生成规则的位置。
+`verifyReleaseTerminal` 检查优化后的终端渲染类字节码。`verifyReleaseNativeCallbacks` 检查 JNA 在垃圾回收后仍保持加载，并在 macOS 的图形环境中反复执行目录选择器使用的 AppKit 主线程回调。`keepKitReport` 输出依赖匹配报告及生成规则的位置。
 
 Windows 安装包使用固定的升级 UUID，并允许新构建的相同版本覆盖已安装版本：
 
@@ -543,15 +545,15 @@ MIMOCODE_API_KEY=sk-mimo-xxxxxxxxxxxx   # JSON 中未配置 MiMo Code 时生效
 
 | 技术 | 用途 |
 |------|------|
-| **Kotlin 2.4.0** + **JVM 21** | 开发语言与运行时 |
-| **Compose Desktop 1.12.1** | 桌面应用 UI 与原生打包 |
-| **BossTerm 1.2.183 / PTY4J 0.13.13** | 会话底部交互终端、VT 解析和原生 PTY |
+| **Kotlin 2.5.0** + **JVM 21**（Release 分发内置 **JDK 25**） | 开发语言与运行时 |
+| **Compose Desktop 1.13.0**（含 **AOT Cache**） | 桌面应用 UI、AOT 启动加速与原生打包 |
+| **BossTerm 1.2.185 / PTY4J 0.14.0** | 会话底部交互终端、VT 解析和原生 PTY |
 | **Gradle** | 构建工具 |
-| **kotlinx-coroutines** | 异步编程（协程） |
-| **kotlinx-serialization 1.11.0** | JSON 序列化/反序列化 |
+| **kotlinx-coroutines 1.11.0** | 异步编程（协程） |
+| **kotlinx-serialization 1.13.0** | JSON 序列化/反序列化 |
 | **OkHttp 5.5.1** | Provider API 与静态网页的可取消网络请求、受控重定向和压缩传输 |
 | **KMP Updater v0.5.0** | 桌面端更新检测、应用内流式下载、SHA-256/SHA-512 校验与 Linux DEB 安装 |
-| **Jsoup 1.22.2** | HTML/XML 解析、清理和链接解析 |
+| **Jsoup 1.24.1** | HTML/XML 解析、清理和链接解析 |
 | **DeepSeek / OpenRouter API** (OpenAI 兼容) | 可切换的 LLM 推理后端与模型目录 |
 
 ---

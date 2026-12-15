@@ -456,6 +456,9 @@ object FileKitPaths {
 
     fun filesDir(): Path {
         initialize()
+        if (AotTrainingRun.isActive()) {
+            return AotTrainingRun.appDir()
+        }
         return FileKit.filesDir.file.toPath().toAbsolutePath().normalize()
     }
 }

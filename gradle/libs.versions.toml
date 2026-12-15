@@ -2,23 +2,24 @@
 # https://docs.gradle.org/current/userguide/version_catalogs.html
 
 [versions]
-kotlin = "2.4.0"
-compose = "1.12.1"
-compose-multiplatform = "1.12.1"
+kotlin = "2.5.0"
+compose = "1.13.0"
+compose-multiplatform = "1.13.0"
 compose-fluent = "0.2.0-dev-20261114.1"
 kmp-updater = "v0.5.0"
-material3 = "1.9.0"
-markdown-renderer = "0.43.0"
-coil3 = "3.5.0"
-filekit = "0.14.2"
+material3 = "1.13.0"
+markdown-renderer = "0.46.0"
+coil3 = "3.7.0"
+filekit = "0.17.1"
 jna = "5.19.1"
 okhttp = "5.5.1"
-jsoup = "1.22.2"
+jsoup = "1.24.1"
 kotlinx-coroutines = "1.11.0"
-kotlinx-serialization = "1.11.0"
-bossterm = "1.2.183"
+kotlinx-serialization = "1.13.0"
+bossterm = "1.2.185"
 jvm-target = "21"
-mcp = "2.1.0"
+jvm-packaging = "25"
+mcp = "2.2.1"
 compose-desktop-keep-kit = "v0.2.6"
 
 [libraries]
@@ -27,10 +28,11 @@ mcp-json = { module = "io.modelcontextprotocol.sdk:mcp-json-jackson3", version.r
 kotlinx-coroutines-reactor = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-reactor", version.ref = "kotlinx-coroutines" }
 bossterm-compose = { module = "com.risaboss:bossterm-compose-desktop", version.ref = "bossterm" }
 bossterm-core = { module = "com.risaboss:bossterm-core-jvm", version.ref = "bossterm" }
-# NOTE: Compose Desktop's platform-aware dependency (compose.desktop.currentOs) is intentionally
-# NOT modeled here: the plain Maven coordinate org.jetbrains.compose.desktop:desktop does not
-# carry the per-OS Skiko native runtime, which caused the macOS window to go blank.
-# Keep using the plugin accessor in build.gradle.kts instead.
+# Compose Multiplatform 1.13+ publishes all desktop Skiko runtimes transitively via ui-skiko
+# and prunes non-target platform binaries automatically during native packaging.
+compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose" }
+compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose" }
+compose-material = { module = "org.jetbrains.compose.material:material", version.ref = "compose" }
 
 # Material 3 (for markdown renderer and legacy controls)
 material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "material3" }

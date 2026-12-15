@@ -4,6 +4,7 @@ import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.WindowExceptionHandler
 import com.kzagent.kagent.config.AppDataDir
+import com.kzagent.kagent.config.AotTrainingRun
 import com.kzagent.kagent.config.SecretRedactor
 import java.awt.BorderLayout
 import java.awt.Desktop
@@ -73,7 +74,9 @@ fun runDesktopApp(
     System.setProperty("apple.awt.UIElement", "false")
     val closed = CountDownLatch(1)
     var hostFrame: JFrame? = null
+    var hostComposePanel: ComposePanel? = null
     val errorWindow = DesktopErrorWindow {
+        hostComposePanel?.dispose()
         hostFrame?.dispose()
         closed.countDown()
     }
@@ -165,6 +168,7 @@ fun runDesktopApp(
                         },
                         exitApplication = {
                             SwingUtilities.invokeLater {
+                                hostComposePanel?.dispose()
                                 frame.dispose()
                                 closed.countDown()
                             }
@@ -172,6 +176,7 @@ fun runDesktopApp(
                     )
                 }
             }
+            hostComposePanel = panel
             desktopLog("ComposePanel created")
             frame.contentPane.removeAll()
             frame.contentPane.add(panel, BorderLayout.CENTER)
@@ -422,8 +427,12 @@ internal fun runtimeErrorMessage(throwable: Throwable): String {
 private fun showWindowInForeground(window: java.awt.Window) {
     window.minimumSize = Dimension(880, 600)
     window.setLocationRelativeTo(null)
-    window.isAlwaysOnTop = true
-    restoreWindowInForeground(window)
+    if (!AotTrainingRun.isActive()) {
+        window.isAlwaysOnTop = true
+        restoreWindowInForeground(window)
+    } else {
+        window.isVisible = true
+    }
 }
 
 private fun restoreWindowInForeground(window: java.awt.Window) {
