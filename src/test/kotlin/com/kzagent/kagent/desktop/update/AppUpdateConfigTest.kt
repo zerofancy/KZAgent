@@ -15,8 +15,8 @@ class AppUpdateConfigTest {
     @Test
     fun `loads generated build metadata from classpath`() {
         val buildVersion = AppBuildVersion.load()
-        assertEquals("1.0.3", buildVersion.versionName)
-        assertEquals(2L, buildVersion.versionCode)
+        assertEquals("1.0.4", buildVersion.versionName)
+        assertEquals(3L, buildVersion.versionCode)
     }
 
     @Test
@@ -41,7 +41,7 @@ class AppUpdateConfigTest {
     @Test
     fun `resolves default updater config pointing to zp ntutn top and kzagent`() {
         val resolution = resolveDesktopUpdateTarget(
-            currentVersion = AppBuildVersion(versionCode = 2L, versionName = "1.0.3"),
+            currentVersion = AppBuildVersion(versionCode = 3L, versionName = "1.0.4"),
             detection = TargetDetection.Supported(UpdateTarget(UpdateOs.Linux, UpdateArch.X86_64)),
             baseUrlOverride = null,
             softwareOverride = null,
@@ -51,15 +51,15 @@ class AppUpdateConfigTest {
         assertEquals("https://zp.ntutn.top", supported.config.baseUrl)
         assertEquals("kzagent", supported.config.software)
         assertEquals("deb", supported.packageType)
-        assertEquals(2L, supported.config.currentVersion.code)
-        assertEquals("1.0.3", supported.config.currentVersion.name)
+        assertEquals(3L, supported.config.currentVersion.code)
+        assertEquals("1.0.4", supported.config.currentVersion.name)
         assertFalse(supported.config.allowInsecureHttp)
     }
 
     @Test
     fun `reports unsupported when platform detection fails or http url is disallowed`() {
         val unsupportedPlatform = resolveDesktopUpdateTarget(
-            currentVersion = AppBuildVersion(2L, "1.0.3"),
+            currentVersion = AppBuildVersion(3L, "1.0.4"),
             detection = TargetDetection.UnsupportedPlatform,
             baseUrlOverride = null,
             softwareOverride = null,
@@ -68,7 +68,7 @@ class AppUpdateConfigTest {
         assertIs<DesktopUpdateTargetResolution.Unsupported>(unsupportedPlatform)
 
         val insecureBlocked = resolveDesktopUpdateTarget(
-            currentVersion = AppBuildVersion(2L, "1.0.3"),
+            currentVersion = AppBuildVersion(3L, "1.0.4"),
             detection = TargetDetection.Supported(UpdateTarget(UpdateOs.Windows, UpdateArch.X86_64)),
             baseUrlOverride = "http://127.0.0.1:18082",
             softwareOverride = null,

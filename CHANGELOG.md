@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.0.4 — 2026-12-17
+
+### 修复与兼容性
+
+- 修复 macOS Release DMG 制作时改变 JAR 修改时间、导致安装后 JDK 25 AOT 缓存加载失败的问题；新增 `verifyReleaseAot` 验证最终 DMG 在复制安装后的缓存加载与失效检测。
+- 桌面启动显式启用 Skiko/JNA 所需的 native access，消除 JDK 25 原生库加载警告。
+
+### 验证
+
+- 完整单元测试套件通过：396 项测试，0 失败、0 跳过。
+- macOS Release 全链路实测通过：`packageReleaseDmg`、`verifyReleaseAot`（最终 DMG 复制安装后可强制加载 AOT 缓存，167 个 JAR 与缓存的时间戳保持不变）及 `verifyReleaseNativeCallbacks`。
+
 ## 1.0.3 — 2026-12-16
 
 ### 新增与改进

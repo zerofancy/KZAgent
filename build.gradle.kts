@@ -6,6 +6,7 @@ import org.gradle.api.tasks.Exec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 
 plugins {
@@ -16,8 +17,8 @@ plugins {
     alias(libs.plugins.compose.desktop.keep.kit)
 }
 
-val appVersionName = "1.0.3"
-val appVersionCode = 2L
+val appVersionName = "1.0.4"
+val appVersionCode = 3L
 
 group = "com.kzagent"
 version = appVersionName
@@ -42,6 +43,8 @@ fun desktopRenderingJvmArgs(): List<String> = buildList {
 }
 
 fun platformDesktopJvmArgs(): List<String> = buildList {
+    // Skiko and JNA load native libraries from the unnamed module on JDK 25.
+    add("--enable-native-access=ALL-UNNAMED")
     if (isMacOs) {
         add("-Dapple.awt.application.name=KZAgent")
         add("-Dapple.awt.UIElement=false")
@@ -290,6 +293,89 @@ if (isWindows) {
             appImageTaskName = "createReleaseDistributable",
             binaryVariant = "main-release",
         )
+    }
+}
+
+if (isMacOs) {
+    val releaseAppImage = layout.buildDirectory.dir("compose/binaries/main-release/app/KZAgent.app")
+    val dmgStagingDir = layout.buildDirectory.dir("compose/tmp/releaseDmgStaging")
+    val releaseDmg = layout.buildDirectory.file("compose/binaries/main-release/dmg/KZAgent-$appVersionName.dmg")
+    val temporaryDmg = layout.buildDirectory.file("compose/tmp/releaseDmgOutput/KZAgent.dmg")
+
+    val stageReleaseDmg = tasks.register<Exec>("stageReleaseDmg") {
+        dependsOn("createReleaseDistributable")
+        inputs.dir(releaseAppImage)
+        // Do not snapshot the Applications symlink: Gradle follows directory
+        // symlinks, which would fingerprint the host's installed applications.
+        outputs.dir(dmgStagingDir.map { it.dir("KZAgent.app") })
+        // jpackage's installer copy changes JAR mtimes after AOT training. ditto
+        // preserves both the timestamps checked by HotSpot and the signed bundle.
+        doFirst {
+            val staging = dmgStagingDir.get().asFile
+            project.delete(staging)
+            staging.mkdirs()
+            commandLine(
+                "/usr/bin/ditto",
+                releaseAppImage.get().asFile.absolutePath,
+                staging.resolve("KZAgent.app").absolutePath,
+            )
+        }
+    }
+
+    val packageTimestampPreservingReleaseDmg = tasks.register<Exec>("packageTimestampPreservingReleaseDmg") {
+        group = "compose desktop"
+        description = "Builds the Release DMG while preserving AOT training JAR timestamps."
+        dependsOn(stageReleaseDmg)
+        inputs.dir(dmgStagingDir.map { it.dir("KZAgent.app") })
+        outputs.file(releaseDmg)
+        doFirst {
+            val applicationsLink = dmgStagingDir.get().asFile.resolve("Applications").toPath()
+            if (!Files.exists(applicationsLink, LinkOption.NOFOLLOW_LINKS)) {
+                Files.createSymbolicLink(applicationsLink, File("/Applications").toPath())
+            }
+            // hdiutil cannot create an image at the path of a still-mounted old
+            // DMG. Build elsewhere and rename without disturbing that mount.
+            val output = temporaryDmg.get().asFile
+            project.delete(output)
+            output.parentFile.mkdirs()
+            commandLine(
+                "/usr/bin/hdiutil", "create",
+                "-srcfolder", dmgStagingDir.get().asFile.absolutePath,
+                "-volname", "KZAgent", "-fs", "HFS+", "-format", "UDZO",
+                output.absolutePath,
+            )
+        }
+        doLast {
+            val output = releaseDmg.get().asFile
+            output.parentFile.mkdirs()
+            Files.move(
+                temporaryDmg.get().asFile.toPath(), output.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    }
+
+    afterEvaluate {
+        tasks.named("packageReleaseDmg") {
+            enabled = false
+            dependsOn(packageTimestampPreservingReleaseDmg)
+        }
+    }
+
+    tasks.register<Exec>("verifyReleaseAot") {
+        group = "verification"
+        description = "Verifies AOT loading after copying the app from the Release DMG."
+        dependsOn("packageReleaseDmg")
+        inputs.file(layout.projectDirectory.file("packaging/macos/verify_aot.py"))
+        doFirst {
+            check(releaseAotMode == AotMode.AotPrebuild) {
+                "verifyReleaseAot requires -Pcompose.aot.mode=aot"
+            }
+            commandLine(
+                "python3", layout.projectDirectory.file("packaging/macos/verify_aot.py").asFile.absolutePath,
+                releaseAppImage.get().asFile.absolutePath, releaseDmg.get().asFile.absolutePath,
+            )
+        }
     }
 }
 

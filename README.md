@@ -1,6 +1,6 @@
 # KZAgent — Kotlin AI Coding Agent
 
-当前版本：**1.0.3** · [更新日志](<CHANGELOG.md>) · [正式发布](https://github.com/zerofancy/KZAgent/releases/latest)
+当前版本：**1.0.4** · [更新日志](<CHANGELOG.md>) · [正式发布](https://github.com/zerofancy/KZAgent/releases/latest)
 
 **KZAgent** 是一个用 **Kotlin/JVM + Compose Desktop** 构建的轻量级 AI 编程助手。它支持 **DeepSeek** 与 **OpenRouter** 的 OpenAI-compatible Chat Completions API，结合本地文件、命令执行和静态网页获取工具，提供可按会话切换 Provider/模型的桌面聊天界面，并保留 `ask` / `chat` 命令行模式及 `app` 桌面启动命令。
 
@@ -134,6 +134,8 @@ Release 通过 JitPack 加载 [ComposeDesktopKeepKit](https://github.com/zerofan
 
 Release 原生分发默认使用 Gradle Toolchain 自动解析的 **JDK 25** 运行时，并在 Compose Multiplatform 1.13.0 下启用 **`AotMode.AotPrebuild`**（构建期自动执行隔离、无网络的短暂训练运行，生成并打包 `app.aot` 缓存以加速首次及后续冷启动）。在无图形界面的环境中构建时，Linux 可通过 `xvfb-run` 提供虚拟显示，或使用 `-Pcompose.aot.mode=appcds|appcds-auto|none` 切换/关闭 AOT 模式（并支持 `-Pcompose.aot.logging=true` 开启运行时 AOT 日志）。
 
+macOS 的 `packageReleaseDmg` 使用 `ditto` 保留训练后 `.app` 的文件元数据，再通过 `hdiutil` 生成带有 Applications 安装快捷入口的 DMG，避免 jpackage 制作安装器时改变 JAR 修改时间导致 AOT 缓存失效。安装时从 DMG 拖入 Applications 即可；自行复制应用时也应保留文件修改时间。运行 `./gradlew verifyReleaseAot`（需 Python 3）会从最终 DMG 复制应用到临时安装目录，核对 JAR/缓存内容及时间戳，再以 `-XX:AOTMode=on` 强制验证缓存可加载，并验证时间戳变化会被拒绝。桌面启动参数同时启用 `--enable-native-access=ALL-UNNAMED`，供 Skiko/JNA 加载原生库。
+
 在 Linux 或 macOS 上运行以下命令。Windows 将 `./gradlew` 换成 `.\gradlew.bat`。
 
 ```sh
@@ -142,6 +144,8 @@ Release 原生分发默认使用 Gradle Toolchain 自动解析的 **JDK 25** 运
 ```
 
 `verifyReleaseTerminal` 检查优化后的终端渲染类字节码。`verifyReleaseNativeCallbacks` 检查 JNA 在垃圾回收后仍保持加载，并在 macOS 的图形环境中反复执行目录选择器使用的 AppKit 主线程回调。`keepKitReport` 输出依赖匹配报告及生成规则的位置。
+
+发布到应用内更新服务时，先把发布凭据写入已被 git 忽略的 `local.properties`（`updater.publish.url`、`updater.publish.software`、`updater.publish.token`；CI 环境可改用环境变量 `PUBLISH_TOKEN`），再运行 `python3 packaging/publish.py <安装包路径>`。脚本从构建产物读取版本号，按本机平台确定系统、架构与包类型，以 CHANGELOG 中对应版本的条目作为更新说明，依次完成上传登记、R2 直传、校验和发布分发，并通过公开更新接口与下载地址回读确认。Token 与预签名上传地址只在进程内存中使用，不会输出到日志。
 
 Windows 安装包使用固定的升级 UUID，并允许新构建的相同版本覆盖已安装版本：
 
