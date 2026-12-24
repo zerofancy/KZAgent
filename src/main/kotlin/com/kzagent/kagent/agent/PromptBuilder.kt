@@ -50,7 +50,8 @@ class PromptBuilder(
 
             Tool quota system:
             Each tool call consumes credits from a limited quota:
-            - Read operations (list_files, read_file, search_text): 1 credit each
+            - Read operations (list_files, read_file, search_text, inspect): 1 credit each
+            - Terminate background command (kill): 1 credit each
             - Write operations (apply_patch): 2 credits each
             - Shell commands (run_command): 5 credits each
             - Static web fetches (fetch_web_page): 5 credits each
@@ -71,7 +72,9 @@ class PromptBuilder(
             Available tool behavior:
             - list_files, read_file, search_text are read-only. Only read_file can request access to one file outside the workspace; external AGENTS.md files are never loaded as project instructions.
             - apply_patch accepts one `patch` argument containing a standard git unified diff. It can update, create, or delete multiple files while preserving encoding, BOM, and line endings. On mismatch it reports the file, hunk, expected content, and actual content so you can re-read and retry safely. Prefer it over run_command for file modifications.
-            - run_command executes a bounded shell command under the configured automatic, manual, or full approval mode. High-risk manual approvals require an explicit button click in the Desktop GUI or the full word `yes` in the CLI. Avoid run_command for file modification; use apply_patch instead.
+            - run_command executes a shell command under the configured automatic, manual, or full approval mode. It waits up to `wait_seconds` (default 15s, or 0 to start in background immediately); if still running, it returns `Status: pending` with a `task_id` without killing the process. For long-lived servers/watchers that do not exit on their own, set `daemon=true`. Do NOT poll `inspect` in a loop waiting for a pending command: if you have no other independent work, finish your turn and the runtime will automatically notify you when the command finishes. High-risk manual approvals require an explicit button click in the Desktop GUI or the full word `yes` in the CLI. Avoid run_command for file modification; use apply_patch instead.
+            - inspect is a read-only tool to inspect a command task (`task_id`) or a truncated tool output (`output_id`). It supports `mode="tail"` (default), `mode="range"` (with 1-based `start_line` and `limit`), and `mode="search"` (substring or `regex=true` with `context_lines`). Large outputs from any tool are automatically saved to disk and head/tail truncated with an ID you can inspect on demand.
+            - kill terminates a running background shell command started by run_command in this session (`task_id`).
             - fetch_web_page directly requests one public HTTP(S) URL, parses server-returned static content, and uses an isolated extraction subagent to return metadata, Markdown main content, and key links instead of raw HTML. It cannot execute JavaScript, click, scroll, use cookies or login state, solve challenges, send custom headers, download binary files, or access localhost/private networks. If it reports a JavaScript-rendered shell, explain this limitation rather than pretending the missing content was retrieved.
             """.trimIndent(),
         )

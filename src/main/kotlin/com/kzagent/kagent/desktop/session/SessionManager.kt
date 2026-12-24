@@ -14,6 +14,7 @@ import com.kzagent.kagent.config.AppConfig
 import com.kzagent.kagent.config.ModelSelection
 import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.tools.ApprovalPolicy
+import com.kzagent.kagent.tools.CommandTaskSnapshot
 import com.kzagent.kagent.tools.UserQuestionPrompter
 import com.kzagent.kagent.todo.TodoSnapshot
 import java.nio.file.Path
@@ -63,7 +64,12 @@ class SessionData(
     var status by mutableStateOf(status)
     var error by mutableStateOf(error)
     var todoSnapshot by mutableStateOf(todoSnapshot)
+    var backgroundTasks by mutableStateOf<List<CommandTaskSnapshot>>(emptyList())
     var modelSelection by mutableStateOf(modelSelection)
+    internal var consecutiveAutoWakeups: Int = 0
+
+    val hasRunningBackgroundTasks: Boolean
+        get() = backgroundTasks.any { it.isRunning }
 
     suspend fun reloadSavedHistory() {
         val saved = withContext(Dispatchers.IO) {
@@ -347,6 +353,7 @@ class SessionManager internal constructor(
             session.isBusy = false
             session.runtime?.close()
             session.runtime = null
+            session.backgroundTasks = emptyList()
             session.error = null
             session.status = "正在加载..."
         }
@@ -354,6 +361,7 @@ class SessionManager internal constructor(
 
     suspend fun updateModel(session: SessionData, selection: ModelSelection) {
         check(!session.isBusy) { "Cannot switch models while the session is busy." }
+        check(!session.hasRunningBackgroundTasks) { "请先等待或终止运行中的后台命令后再切换模型。" }
         repository.updateModel(session.sessionFile, selection)
         session.titleJob?.cancelAndJoin()
         session.runtime?.close()
@@ -429,6 +437,7 @@ class SessionManager internal constructor(
             session.runtime = runtime
             session.skillsVersion = version
             session.todoSnapshot = runtime.todoState.value
+            session.backgroundTasks = runtime.commandTasks.value
         } catch (error: Throwable) {
             created?.close()
             throw error

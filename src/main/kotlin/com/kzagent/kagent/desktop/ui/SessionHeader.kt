@@ -69,7 +69,10 @@ internal fun Header(
     terminalVisible: Boolean = false,
     onToggleTerminal: () -> Unit = {},
     projectName: String = workspaceProjectName(workspace),
+    runningBackgroundTaskCount: Int = 0,
+    onOpenBackgroundTasks: () -> Unit = {},
 ) {
+    val canSwitchModel = !isBusy && runningBackgroundTaskCount == 0
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val useSingleRow = maxWidth >= 720.dp
         if (useSingleRow) {
@@ -79,13 +82,16 @@ internal fun Header(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 WorkspaceIdentity(workspace = workspace, projectName = projectName, modifier = Modifier.weight(1f))
+                if (runningBackgroundTaskCount > 0) {
+                    BackgroundTasksPill(count = runningBackgroundTaskCount, onClick = onOpenBackgroundTasks)
+                }
                 StatusPill(status = status, isBusy = isBusy)
                 HeaderActions(
                     modelSelection = modelSelection,
                     availableModels = availableModels,
                     modelsLoading = modelsLoading,
                     modelsError = modelsError,
-                    isBusy = isBusy,
+                    modelSwitchEnabled = canSwitchModel,
                     sidePanelVisible = sidePanelVisible,
                     onToggleSidePanel = onToggleSidePanel,
                     onModelChanged = onModelChanged,
@@ -102,6 +108,9 @@ internal fun Header(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     WorkspaceIdentity(workspace = workspace, projectName = projectName, modifier = Modifier.weight(1f))
+                    if (runningBackgroundTaskCount > 0) {
+                        BackgroundTasksPill(count = runningBackgroundTaskCount, onClick = onOpenBackgroundTasks)
+                    }
                     StatusPill(status = status, isBusy = isBusy)
                 }
                 Spacer(Modifier.height(8.dp))
@@ -110,7 +119,7 @@ internal fun Header(
                     models = availableModels,
                     loading = modelsLoading,
                     error = modelsError,
-                    enabled = !isBusy,
+                    enabled = canSwitchModel,
                     onSelect = onModelChanged,
                     onRefresh = onRefreshModels,
                     modifier = Modifier.fillMaxWidth(),
@@ -121,7 +130,7 @@ internal fun Header(
                     availableModels = availableModels,
                     modelsLoading = modelsLoading,
                     modelsError = modelsError,
-                    isBusy = isBusy,
+                    modelSwitchEnabled = canSwitchModel,
                     sidePanelVisible = sidePanelVisible,
                     onToggleSidePanel = onToggleSidePanel,
                     onModelChanged = onModelChanged,
@@ -168,7 +177,7 @@ internal fun HeaderActions(
     availableModels: List<ModelDescriptor>,
     modelsLoading: Boolean,
     modelsError: String?,
-    isBusy: Boolean,
+    modelSwitchEnabled: Boolean,
     sidePanelVisible: Boolean,
     onToggleSidePanel: () -> Unit,
     onModelChanged: (ModelSelection) -> Unit,
@@ -189,7 +198,7 @@ internal fun HeaderActions(
                 models = availableModels,
                 loading = modelsLoading,
                 error = modelsError,
-                enabled = !isBusy,
+                enabled = modelSwitchEnabled,
                 onSelect = onModelChanged,
                 onRefresh = onRefreshModels,
             )
@@ -226,6 +235,28 @@ private fun HeaderPanelButton(
             iconOnly = true,
         ) {
             FluentIcon(icon, contentDescription = label, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalFluentApi::class, ExperimentalFoundationApi::class)
+@Composable
+internal fun BackgroundTasksPill(
+    count: Int,
+    onClick: () -> Unit,
+) {
+    TooltipBox(tooltip = { FluentText("有 $count 个后台命令正在运行，点击展开侧栏查看或终止") }) {
+        SubtleButton(onClick = onClick) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.5.dp)
+                FluentText(
+                    text = "后台 $count",
+                    style = io.github.composefluent.FluentTheme.typography.caption,
+                )
+            }
         }
     }
 }

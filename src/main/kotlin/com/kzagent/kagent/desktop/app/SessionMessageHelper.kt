@@ -7,6 +7,7 @@ import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.DisplayMessage
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.formatToolCallSummary
+import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.tools.ApprovalSource
@@ -93,6 +94,8 @@ internal fun createAgentObserver(
                 "web_search" -> "正在联网搜索..."
                 "todo_read" -> "正在查看 Todo..."
                 "todo_write" -> "正在更新 Todo..."
+                "inspect" -> "正在查看输出..."
+                "kill" -> "正在终止后台命令..."
                 "ask_user" -> "等待用户回答..."
                 else -> "执行工具：$name"
             }
@@ -116,6 +119,18 @@ internal fun createAgentObserver(
                 ApprovalSource.FULL_MODE -> "全部放行：$name"
                 null -> if (result.isError) "工具返回错误：$name" else "工具完成：$name"
             }
+        }
+        override suspend fun onBackgroundEvent(event: AgentMessage.BackgroundEvent) {
+            session.messages.add(
+                DisplayMessage(
+                    role = "background_event",
+                    content = "${event.title}\n\n${event.content}",
+                    collapsible = true,
+                    collapsed = false,
+                    timestampMillis = Instant.now().toEpochMilli(),
+                ),
+            )
+            session.status = "收到后台事件：${event.title}"
         }
     }
 }

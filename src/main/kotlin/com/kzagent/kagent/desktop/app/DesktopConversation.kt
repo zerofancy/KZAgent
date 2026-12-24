@@ -57,7 +57,10 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+
+internal const val MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
 
 internal fun sendDesktopSessionMessage(
     state: DesktopSessionUiState,
@@ -72,6 +75,7 @@ internal fun sendDesktopSessionMessage(
     if (prompt.isEmpty()) return
     if (session.isBusy || state.deletingSkill) return
     session.isBusy = true
+    session.consecutiveAutoWakeups = 0
     session.error = null
     session.status = "准备发送..."
     val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -113,6 +117,69 @@ internal fun sendDesktopSessionMessage(
             session.isBusy = false
             session.currentJob = null
         }
+        if (session.runtime?.eventQueue?.isEmpty() == false) {
+            drainDesktopBackgroundEvents(sessionManager, settingsState, scope, session)
+        }
+    }
+    session.currentJob = job
+    job.start()
+}
+
+internal fun drainDesktopBackgroundEvents(
+    sessionManager: SessionManager,
+    settingsState: DesktopSessionSettingsState,
+    scope: CoroutineScope,
+    session: SessionData,
+) {
+    if (session.isBusy) return
+    val runtime = session.runtime ?: return
+    val events = runtime.eventQueue.drainAll()
+    if (events.isEmpty()) return
+    if (session.consecutiveAutoWakeups >= MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+        session.status = "后台自动唤醒已达上限"
+        session.messages.add(
+            DisplayMessage(
+                role = "background_event",
+                content = "连续自动唤醒已达安全上限（$MAX_CONSECUTIVE_AUTO_WAKEUPS 次），已暂停自动续接。发送新消息可恢复自动处理。",
+                collapsible = false,
+                timestampMillis = Instant.now().toEpochMilli(),
+            ),
+        )
+        return
+    }
+    session.consecutiveAutoWakeups++
+    session.isBusy = true
+    session.error = null
+    session.status = "处理后台事件..."
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+        try {
+            sessionManager.ensureRuntime(
+                session,
+                createAgentObserver(session, settingsState.savedConfig?.approvalMode),
+                refreshSkills = false,
+            )
+            val currentRuntime = requireNotNull(session.runtime)
+            session.reloadSavedHistory()
+            val result = currentRuntime.agent.runBackgroundEvents(
+                events = events,
+                history = session.conversationHistory,
+            )
+            session.conversationHistory = result.history
+            session.usedTokens = result.totalTokens
+            session.status = "就绪"
+        } catch (_: CancellationException) {
+            session.status = "已终止"
+        } catch (e: Exception) {
+            desktopLog("Background event handling failed for session ${session.id}", e)
+            session.error = SecretRedactor.redact(e.message ?: e.toString())
+            session.status = "后台处理失败"
+        } finally {
+            session.isBusy = false
+            session.currentJob = null
+        }
+        if (session.runtime?.eventQueue?.isEmpty() == false) {
+            drainDesktopBackgroundEvents(sessionManager, settingsState, scope, session)
+        }
     }
     session.currentJob = job
     job.start()
@@ -128,6 +195,8 @@ internal fun DesktopConversation(
     onSend: (SessionData, String) -> Unit,
 ) {
     val session = sessionManager.activeSession()
+    val uiScope = androidx.compose.runtime.rememberCoroutineScope()
+    val runningBgCount = session.backgroundTasks.count { it.isRunning }
     val pendingQuestion = session.messages.firstOrNull { it.userQuestions?.waiting == true }?.userQuestions
     var locateQuestionRequest by remember(session.id) { mutableIntStateOf(0) }
     val terminal = terminalManager.stateFor(session.id)
@@ -170,6 +239,8 @@ internal fun DesktopConversation(
                 onRefreshModels = { settingsState.refreshModels() },
                 terminalVisible = terminal.visible,
                 onToggleTerminal = toggleTerminal,
+                runningBackgroundTaskCount = runningBgCount,
+                onOpenBackgroundTasks = { state.showSessionSidePanel = true },
             )
             Spacer(Modifier.height(10.dp))
             session.error?.let {
@@ -226,6 +297,13 @@ internal fun DesktopConversation(
                                     ?: AppConfig.DEFAULT_APPROVAL_MODE,
                                 onApprovalModeChanged = { settingsState.onApprovalModeChanged(it) },
                                 todoSnapshot = session.todoSnapshot,
+                                backgroundTasks = session.backgroundTasks,
+                                onKillBackgroundTask = { taskId ->
+                                    val manager = session.runtime?.commandTaskManager ?: return@SessionSidePanel
+                                    uiScope.launch(Dispatchers.IO) {
+                                        runCatching { manager.kill(taskId) }
+                                    }
+                                },
                                 contextPercent = (session.usedTokens * 100) / (session.runtime?.contextWindowSize
                                     ?: 1_000_000),
                                 isBusy = session.isBusy,

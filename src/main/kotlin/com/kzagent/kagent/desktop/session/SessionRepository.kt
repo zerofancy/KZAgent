@@ -6,6 +6,7 @@ import com.kzagent.kagent.config.AppDataDir
 import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.config.ModelSelection
 import com.kzagent.kagent.todo.TodoFiles
+import com.kzagent.kagent.tools.ToolOutputFiles
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -151,6 +152,12 @@ internal class FileSessionRepository(
             Files.deleteIfExists(modelFile(sessionFile))
             Files.deleteIfExists(projectFile(sessionFile))
             Files.deleteIfExists(TodoFiles.forSession(sessionFile))
+            val outputsDir = ToolOutputFiles.forSession(sessionFile)
+            if (Files.isDirectory(outputsDir)) {
+                Files.walk(outputsDir).use { stream ->
+                    stream.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } }
+                }
+            }
         }
     }
 

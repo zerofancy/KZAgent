@@ -77,6 +77,13 @@ private fun parseQuestionAnswers(content: String, count: Int): List<UserQuestion
 
 internal fun AgentMessage.toDisplayMessage(timestampMillis: Long?): DisplayMessage? = when (this) {
     is AgentMessage.User -> DisplayMessage("user", content, timestampMillis = timestampMillis)
+    is AgentMessage.BackgroundEvent -> DisplayMessage(
+        role = "background_event",
+        content = if (title.isNotBlank()) "$title\n\n$content" else content,
+        collapsible = true,
+        collapsed = true,
+        timestampMillis = timestampMillis,
+    )
     is AgentMessage.Assistant -> when {
         !content.isNullOrBlank() -> DisplayMessage(
             role = "assistant",
@@ -104,6 +111,12 @@ internal fun AgentMessage.toDisplayMessage(timestampMillis: Long?): DisplayMessa
 
 internal fun formatToolCallSummary(name: String, argsJson: String): String = when (name) {
     "run_command" -> "运行命令: ${extractArg(argsJson, "command")}"
+    "inspect" -> {
+        val target = extractArg(argsJson, "task_id") ?: extractArg(argsJson, "output_id") ?: ""
+        val mode = extractArg(argsJson, "mode") ?: "tail"
+        "查看输出: $target ($mode)"
+    }
+    "kill" -> "终止后台命令: ${extractArg(argsJson, "task_id")}"
     "read_file" -> "读取文件: ${extractArg(argsJson, "path")}"
     "list_files" -> "查看目录: ${extractArg(argsJson, "path") ?: "."}"
     "search_text" -> "搜索: ${extractArg(argsJson, "query")}"

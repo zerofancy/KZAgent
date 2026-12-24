@@ -6,6 +6,8 @@ import com.kzagent.kagent.agent.AgentsInstructionsLoader
 import com.kzagent.kagent.agent.CodingAgent
 import com.kzagent.kagent.agent.NoOpAgentObserver
 import com.kzagent.kagent.agent.PromptBuilder
+import com.kzagent.kagent.agent.SessionEvent
+import com.kzagent.kagent.agent.SessionEventQueue
 import com.kzagent.kagent.agent.SessionReader
 import com.kzagent.kagent.agent.SessionWriter
 import com.kzagent.kagent.config.AppDataDir
@@ -17,12 +19,17 @@ import com.kzagent.kagent.skill.SkillRegistry
 import com.kzagent.kagent.skill.readSkillTool
 import com.kzagent.kagent.tools.ApprovalPolicy
 import com.kzagent.kagent.tools.AskUserTools
+import com.kzagent.kagent.tools.CommandTaskManager
+import com.kzagent.kagent.tools.CommandTaskSnapshot
 import com.kzagent.kagent.tools.LocalTools
 import com.kzagent.kagent.tools.MimoWebSearchService
 import com.kzagent.kagent.tools.ModeApprovalPolicy
 import com.kzagent.kagent.tools.ModelApprovalAgent
 import com.kzagent.kagent.tools.PathGuard
 import com.kzagent.kagent.tools.TodoTools
+import com.kzagent.kagent.tools.ToolOutputFiles
+import com.kzagent.kagent.tools.ToolOutputGuard
+import com.kzagent.kagent.tools.ToolOutputStore
 import com.kzagent.kagent.tools.ToolRegistry
 import com.kzagent.kagent.tools.WebContentExtractor
 import com.kzagent.kagent.tools.WebPageService
@@ -32,7 +39,9 @@ import com.kzagent.kagent.todo.TodoFiles
 import com.kzagent.kagent.todo.TodoSnapshot
 import com.kzagent.kagent.todo.TodoStore
 import java.nio.file.Path
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class AgentRuntime(
     val workspace: Path,
@@ -42,6 +51,10 @@ class AgentRuntime(
     val modelSelection: ModelSelection,
     val todoState: StateFlow<TodoSnapshot>,
     val mcp: McpRuntime? = null,
+    val commandTaskManager: CommandTaskManager? = null,
+    val eventQueue: SessionEventQueue = SessionEventQueue(),
+    val commandTasks: StateFlow<List<CommandTaskSnapshot>> =
+        commandTaskManager?.tasks ?: MutableStateFlow<List<CommandTaskSnapshot>>(emptyList()).asStateFlow(),
     private val closeAction: () -> Unit = {},
 ) : AutoCloseable {
     override fun close() = closeAction()
@@ -79,12 +92,33 @@ object AgentRuntimeFactory {
         } else {
             SessionWriter.createNew(sessionsDir)
         }
+        val effectiveContextWindowSize = selection.contextWindowSize ?: config.contextWindowSize
         val todoStore = TodoStore(TodoFiles.forSession(writer.sessionPath))
+        val outputStore = ToolOutputStore(ToolOutputFiles.forSession(writer.sessionPath))
+        val eventQueue = SessionEventQueue()
+        val commandTaskManager = CommandTaskManager(
+            workspace = pathGuard.root,
+            outputStore = outputStore,
+            onBackgroundTaskFinished = { snapshot, outputPreview ->
+                eventQueue.enqueue(
+                    SessionEvent.BackgroundCommandFinished(
+                        snapshot = snapshot,
+                        outputPreview = outputPreview,
+                    ),
+                )
+            },
+        )
+        val outputGuard = ToolOutputGuard(
+            outputStore = outputStore,
+            contextWindowSize = effectiveContextWindowSize,
+        )
         val localTools = LocalTools(
             pathGuard = pathGuard,
             approvalPolicy = effectiveApprovalPolicy,
             sensitivePathProtection = config.sensitivePathProtection,
             webPageService = WebPageService(WebContentExtractor(model)),
+            outputStore = outputStore,
+            commandTaskManager = commandTaskManager,
         ).registry()
         val skillsDir = AppDataDir.ensureSkillsRoot()
         val skillRegistry = if (config.skills.enabled) {
@@ -110,7 +144,7 @@ object AgentRuntimeFactory {
         val agent = CodingAgent(
             model = model,
             tools = baseTools,
-            prepareTools = { baseTools + mcp.prepareTurn(selection.contextWindowSize ?: config.contextWindowSize) },
+            prepareTools = { baseTools + mcp.prepareTurn(effectiveContextWindowSize) },
             toolNotice = { mcp.notice },
             promptBuilder = PromptBuilder(
                 workspace = pathGuard.root,
@@ -122,18 +156,32 @@ object AgentRuntimeFactory {
             sessionWriter = writer,
             observer = observer,
             instructionsLoader = instructionsLoader,
-            contextWindowSize = selection.contextWindowSize ?: config.contextWindowSize,
+            contextWindowSize = effectiveContextWindowSize,
             todoStore = todoStore,
+            outputGuard = outputGuard,
+            eventQueue = eventQueue,
         )
         return AgentRuntime(
             workspace = pathGuard.root,
             agent = agent,
             sessionReader = SessionReader(sessionsDir),
-            contextWindowSize = selection.contextWindowSize ?: config.contextWindowSize,
+            contextWindowSize = effectiveContextWindowSize,
             modelSelection = selection,
             todoState = todoStore.state,
             mcp = mcp,
-            closeAction = { try { mcp.close() } finally { model.close() } },
+            commandTaskManager = commandTaskManager,
+            eventQueue = eventQueue,
+            closeAction = {
+                try {
+                    commandTaskManager.close()
+                } finally {
+                    try {
+                        mcp.close()
+                    } finally {
+                        model.close()
+                    }
+                }
+            },
         )
     }
 }

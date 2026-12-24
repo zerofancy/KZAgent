@@ -1,5 +1,6 @@
 package com.kzagent.kagent.cli
 
+import com.kzagent.kagent.AgentRuntime
 import com.kzagent.kagent.AgentRuntimeFactory
 import com.kzagent.kagent.agent.AgentRunResult
 import com.kzagent.kagent.agent.SessionReader
@@ -12,11 +13,14 @@ import com.kzagent.kagent.tools.UserQuestion
 import com.kzagent.kagent.tools.UserQuestionAnswer
 import com.kzagent.kagent.tools.UserQuestionPrompter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import java.nio.file.Path
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Duration
+
+private const val CLI_MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
 
 fun main(args: Array<String>) {
     FileKitPaths.initialize()
@@ -39,15 +43,38 @@ fun runCli(args: Array<String>): Int = runBlocking {
                 }
                 ensureCliConfiguration()
                 AgentRuntimeFactory.create(workspace, TerminalApprovalPolicy, TerminalUserQuestionPrompter).use { runtime ->
-                    val result = runtime.agent.runConversation(prompt)
+                    var result = runtime.agent.runConversation(prompt)
                     println(formatCliAnswer(result))
+                    var wakeups = 0
+                    while (wakeups < CLI_MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+                        val events = runtime.eventQueue.drainAll()
+                        if (events.isNotEmpty()) {
+                            wakeups++
+                            println()
+                            println("[后台事件] ${events.joinToString("；") { it.title }}")
+                            result = runtime.agent.runBackgroundEvents(events, result.history)
+                            println()
+                            println(formatCliAnswer(result))
+                            continue
+                        }
+                        if (runtime.commandTaskManager?.hasRunningNonDaemonTasks() == true) {
+                            // 等待非 daemon 后台命令结束，避免 ask 模式提前强杀未完成的命令。
+                            delay(100)
+                            continue
+                        }
+                        break
+                    }
+                    if (runtime.commandTaskManager?.hasRunningTasks() == true) {
+                        println()
+                        println("正在清理后台命令并退出...")
+                    }
                 }
             }
             "chat" -> {
                 ensureCliConfiguration()
                 AgentRuntimeFactory.create(workspace, TerminalApprovalPolicy, TerminalUserQuestionPrompter).use { runtime ->
                     val initialPrompt = effectiveArgs.drop(1).joinToString(" ").takeIf { it.isNotBlank() }
-                    interactiveChat(workspace, runtime.agent, initialPrompt)
+                    interactiveChat(workspace, runtime, initialPrompt)
                 }
             }
             else -> printUsage()
@@ -88,7 +115,7 @@ internal object TerminalUserQuestionPrompter : UserQuestionPrompter {
  */
 private suspend fun interactiveChat(
     workspace: java.nio.file.Path,
-    agent: com.kzagent.kagent.agent.CodingAgent,
+    runtime: AgentRuntime,
     initialPrompt: String?,
 ) {
     val sessionsDir = AppDataDir.ensureSessionsDir(workspace)
@@ -98,7 +125,7 @@ private suspend fun interactiveChat(
     } else {
         emptyList()
     }
-    var history: List<AgentMessage>? = resumedHistory.takeIf { it.isNotEmpty() }
+    var history: List<AgentMessage> = resumedHistory
 
     if (resumedHistory.isNotEmpty()) {
         val lastAssistantMsg = resumedHistory.lastOrNull { it is AgentMessage.Assistant }
@@ -111,35 +138,50 @@ private suspend fun interactiveChat(
 
     var turn = 0
     while (true) {
+        var wakeups = 0
+        while (wakeups < CLI_MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+            val events = runtime.eventQueue.drainAll()
+            if (events.isEmpty()) break
+            wakeups++
+            println()
+            println("[后台事件] ${events.joinToString("；") { it.title }}")
+            val bgResult = runtime.agent.runBackgroundEvents(events, history)
+            history = bgResult.history
+            println()
+            println("Assistant:")
+            println(formatCliAnswer(bgResult))
+        }
+
         val prompt: String
         if (turn == 0 && initialPrompt != null) {
             prompt = initialPrompt
             println("You: $prompt")
         } else {
+            val runningCount = runtime.commandTaskManager?.listTasks()?.count { it.isRunning } ?: 0
             println()
+            if (runningCount > 0) {
+                println("（当前有 $runningCount 个后台命令运行中）")
+            }
             print("You (empty to exit): ")
             val input = readlnOrNull()?.trim().orEmpty()
             if (input.isEmpty() || input == "exit" || input == "quit") {
+                if (runtime.commandTaskManager?.hasRunningTasks() == true) {
+                    println("正在清理运行中的后台命令...")
+                }
                 println("Chat ended.")
                 break
             }
             prompt = input
         }
 
-        val result = if (history != null) {
-            agent.runConversation(prompt, history)
-        } else {
-            agent.runConversation(prompt)
-        }
+        val result = runtime.agent.runConversation(prompt, history)
+        history = result.history
 
         println()
         println("Assistant:")
         println(formatCliAnswer(result))
 
         turn++
-        reader.loadLatestHistory()?.let { loaded ->
-            history = resumedHistory + loaded
-        }
     }
 }
 

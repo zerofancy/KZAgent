@@ -24,21 +24,33 @@ data class ToolResult(
     val readPaths: List<Path> = emptyList(),
     /** Internal metadata used by the desktop status UI; never sent to the model. */
     val approvalSource: ApprovalSource? = null,
+    /** Optional pre-existing output/task id in ToolOutputStore to avoid duplicate spooling on truncation. */
+    val outputRefId: String? = null,
 ) {
     companion object {
         fun ok(
             content: String,
             readPaths: List<Path> = emptyList(),
             approvalSource: ApprovalSource? = null,
+            outputRefId: String? = null,
         ) = ToolResult(
             content = content,
             isError = false,
             readPaths = readPaths,
             approvalSource = approvalSource,
+            outputRefId = outputRefId,
         )
 
-        fun error(content: String, approvalSource: ApprovalSource? = null) =
-            ToolResult(content = content, isError = true, approvalSource = approvalSource)
+        fun error(
+            content: String,
+            approvalSource: ApprovalSource? = null,
+            outputRefId: String? = null,
+        ) = ToolResult(
+            content = content,
+            isError = true,
+            approvalSource = approvalSource,
+            outputRefId = outputRefId,
+        )
     }
 }
 

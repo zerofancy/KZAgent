@@ -173,28 +173,36 @@ internal fun MessageRow(index: Int, message: DisplayMessage, messages: MutableLi
         "assistant" -> "KZAgent" to "K"
         "tool_call" -> "工具调用" to "⌘"
         "tool_result" -> "执行结果" to "✓"
+        "background_event" -> "后台事件" to "⚡"
         else -> message.role to "·"
     }
     val background = when (message.role) {
         "user" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+        "background_event" -> FluentTheme.colors.background.layer.alt
         "tool_call", "tool_result" -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> MaterialTheme.colorScheme.surface
     }
-    val borderColor = if (message.role == "user") MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-        else MaterialTheme.colorScheme.outlineVariant
+    val borderColor = when (message.role) {
+        "user" -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        "background_event" -> FluentTheme.colors.stroke.controlStrong.default.copy(alpha = 0.45f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
     val avatarBackground = when (message.role) {
         "assistant" -> MaterialTheme.colorScheme.primary
         "user" -> MaterialTheme.colorScheme.secondary
+        "background_event" -> FluentTheme.colors.system.attentionBackground
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val avatarForeground = when (message.role) {
         "assistant" -> MaterialTheme.colorScheme.onPrimary
         "user" -> MaterialTheme.colorScheme.onSecondary
+        "background_event" -> FluentTheme.colors.system.attention
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val collapsedLabel = when (message.role) {
         "tool_call" -> "（展开查看工具调用详情）"
         "tool_result" -> "（展开查看执行结果）"
+        "background_event" -> "（展开查看后台事件详情）"
         else -> ""
     }
     val clipboardManager = LocalClipboardManager.current

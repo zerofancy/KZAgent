@@ -1,9 +1,5 @@
 package com.kzagent.kagent.tools
 
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -11,10 +7,10 @@ import java.time.Duration
 import java.util.stream.Collectors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -26,7 +22,23 @@ class LocalTools(
     private val maxToolOutputChars: Int = 48_000,
     private val sensitivePathProtection: Boolean = false,
     private val webPageService: WebPageService? = null,
+    private val outputStore: ToolOutputStore? = null,
+    private val commandTaskManager: CommandTaskManager? = null,
 ) {
+    private val fallbackOutputStore: ToolOutputStore by lazy {
+        outputStore ?: ToolOutputStore(Files.createTempDirectory("kzagent-tool-outputs"))
+    }
+
+    private val effectiveCommandTaskManager: CommandTaskManager by lazy {
+        commandTaskManager ?: CommandTaskManager(
+            workspace = pathGuard.root,
+            outputStore = fallbackOutputStore,
+        )
+    }
+
+    private val ownsCommandTaskManager: Boolean
+        get() = commandTaskManager == null
+
     fun registry(): ToolRegistry = ToolRegistry(
         buildList {
             addAll(
@@ -36,6 +48,8 @@ class LocalTools(
                     searchTextTool(),
                     applyPatchTool(),
                     runCommandTool(),
+                    inspectTool(),
+                    killTool(),
                 ),
             )
             webPageService?.let { add(fetchWebPageTool(it)) }
@@ -271,11 +285,13 @@ class LocalTools(
 
     private fun runCommandTool(): ToolDefinition = ToolDefinition(
         name = "run_command",
-        description = "Run a shell command with a bounded execution time from the workspace using the configured manual, automatic, or full approval mode.",
+        description = "Run a shell command from the workspace using the configured approval mode. Waits up to wait_seconds (default 15s); if still running, returns status=pending with a task_id without killing the process. Use inspect to check output and kill to terminate.",
         parameters = objectSchema(
             properties = mapOf(
                 "command" to stringSchema("Shell command to run from the workspace root."),
-                "timeout_seconds" to intSchema("Maximum command execution time in seconds, 1 to 600. Defaults to 30."),
+                "wait_seconds" to intSchema("Seconds to wait in foreground before moving to background, 0 to 300. Defaults to 15. Use 0 to start in background immediately."),
+                "timeout_seconds" to intSchema("Deprecated alias for wait_seconds."),
+                "daemon" to booleanSchema("Set true for long-lived servers/watchers that are not expected to exit on their own. Defaults to false."),
             ),
             required = listOf("command"),
         ),
@@ -284,13 +300,16 @@ class LocalTools(
     ) { args ->
         safeToolResult {
             val command = args.requiredString("command")
-            val timeoutSeconds = args.int("timeout_seconds") ?: 30
-            validateBasicCommand(command, timeoutSeconds)
-            val timeout = Duration.ofSeconds(timeoutSeconds.toLong())
+            val waitSeconds = args.int("wait_seconds")
+                ?: args.int("timeout_seconds")
+                ?: CommandTaskManager.DEFAULT_WAIT_SECONDS
+            val isDaemon = args.boolean("daemon") ?: false
+            validateBasicCommand(command, waitSeconds)
+            val waitDuration = Duration.ofSeconds(waitSeconds.toLong())
             val approval = approvalPolicy.approve(
                 ApprovalRequest.CommandExecution(
                     command = command,
-                    timeout = timeout,
+                    timeout = waitDuration,
                     workspace = pathGuard.root,
                     risk = CommandRiskAnalyzer.assess(command, sensitivePathProtection),
                 ),
@@ -301,106 +320,170 @@ class LocalTools(
                     approval.source,
                 )
             }
+            val manager = effectiveCommandTaskManager
+            val result = try {
+                manager.startAndWait(
+                    command = command,
+                    waitDuration = waitDuration,
+                    isDaemon = isDaemon,
+                )
+            } catch (error: CancellationException) {
+                if (ownsCommandTaskManager) {
+                    manager.close()
+                }
+                throw error
+            }
+            val formatted = if (result.completedWithinWait) {
+                buildString {
+                    appendLine("Task ID: ${result.snapshot.taskId}")
+                    appendLine("Exit code: ${result.snapshot.exitCode ?: -1}")
+                    append(result.outputPreview)
+                }
+            } else {
+                buildString {
+                    appendLine("Status: pending (still running in background)")
+                    appendLine("Task ID: ${result.snapshot.taskId}")
+                    appendLine("Elapsed: ${CommandTaskManager.formatDuration(result.snapshot.elapsedMillis())}")
+                    appendLine("Mode: ${if (result.snapshot.isDaemon) "daemon" else "background"}")
+                    appendLine(
+                        "Guidance: Do NOT poll inspect in a loop. If you have no other independent work, " +
+                            "finish your turn now and the system will automatically notify you when this command completes. " +
+                            "Use inspect(task_id=\"${result.snapshot.taskId}\") only when needed, or kill(task_id=\"${result.snapshot.taskId}\") to terminate it.",
+                    )
+                    if (result.outputPreview.isNotBlank()) {
+                        appendLine()
+                        appendLine("Current output:")
+                        append(result.outputPreview)
+                    }
+                }.trimEnd()
+            }
             ToolResult.ok(
-                truncate(runShell(command, timeout)),
+                content = formatted,
                 approvalSource = approval.source,
+                outputRefId = result.snapshot.taskId,
             )
         }
     }
 
-    private suspend fun runShell(command: String, timeout: Duration): String = withContext(Dispatchers.IO) {
-        val isWindows = System.getProperty("os.name").lowercase().contains("windows")
-        val shellCommand = if (isWindows) {
-            listOf("cmd.exe", "/c", command)
-        } else {
-            listOf("/bin/sh", "-lc", command)
-        }
-        val process = ProcessBuilder(shellCommand)
-            .directory(pathGuard.root.toFile())
-            .redirectErrorStream(true)
-            .start()
-
-        val output = ByteArrayOutputStream()
-        val outputLimit = maxToolOutputChars * 2
-        val readerThread = Thread {
-            // 累积原始字节而非按某个固定 charset 逐行解码：子进程输出编码
-            // 不可预知（Windows 中文系统通常为 GBK/CP936，Unix 一般为 UTF-8），
-            // 固定 charset 会在另一环境下出现乱码。超限后仍要读空管道，避免
-            // 进程因输出缓冲写满而被阻塞，但不再写入累积区。
-            val input = process.inputStream
-            val chunk = ByteArray(4096)
-            while (true) {
-                val read = input.read(chunk)
-                if (read <= 0) break
-                if (output.size() < outputLimit) {
-                    val remaining = outputLimit - output.size()
-                    if (remaining > 0) output.write(chunk, 0, minOf(read, remaining))
+    private fun inspectTool(): ToolDefinition = ToolDefinition(
+        name = "inspect",
+        description = "Read-only inspection of a background/completed command task (by task_id) or a truncated tool output (by output_id). Supports tail, range (line numbers), and search modes.",
+        parameters = objectSchema(
+            properties = mapOf(
+                "task_id" to stringSchema("Command task ID returned by run_command (e.g. cmd-1)."),
+                "output_id" to stringSchema("Truncated tool output ID returned by any tool (e.g. out-1)."),
+                "mode" to stringSchema("Read mode: 'tail' (default), 'range', or 'search'."),
+                "start_line" to intSchema("1-based start line for mode='range'. Defaults to 1."),
+                "limit" to intSchema("Maximum lines (for tail/range) or matches (for search), 1 to 500. Defaults to 100."),
+                "query" to stringSchema("Substring or regex pattern for mode='search'."),
+                "regex" to booleanSchema("Interpret query as regex when mode='search'. Defaults to false."),
+                "context_lines" to intSchema("Context lines around each match when mode='search', 0 to 10. Defaults to 2."),
+            ),
+            required = emptyList(),
+        ),
+        requiresApproval = false,
+        cost = 1,
+    ) { args ->
+        safeToolResult {
+            withContext(Dispatchers.IO) {
+                val taskId = args.string("task_id")?.trim()?.takeIf { it.isNotEmpty() }
+                val outputId = args.string("output_id")?.trim()?.takeIf { it.isNotEmpty() }
+                require(taskId != null || outputId != null) {
+                    "Either task_id or output_id must be provided."
                 }
+                require(taskId == null || outputId == null) {
+                    "Provide only one of task_id or output_id, not both."
+                }
+                val mode = when (args.string("mode")?.trim()?.lowercase() ?: "tail") {
+                    "tail" -> InspectMode.TAIL
+                    "range" -> InspectMode.RANGE
+                    "search" -> InspectMode.SEARCH
+                    else -> throw IllegalArgumentException("mode must be 'tail', 'range', or 'search'.")
+                }
+                val startLine = args.int("start_line") ?: 1
+                val limit = args.int("limit") ?: ToolOutputStore.DEFAULT_INSPECT_LINES
+                val query = args.string("query")
+                val regex = args.boolean("regex") ?: false
+                val contextLines = args.int("context_lines") ?: ToolOutputStore.DEFAULT_SEARCH_CONTEXT_LINES
+
+                val targetId = taskId ?: outputId!!
+                val taskSnapshot = taskId?.let {
+                    effectiveCommandTaskManager.getTask(it)
+                        ?: throw IllegalArgumentException("Unknown command task id: $it")
+                }
+                val inspected = fallbackOutputStore.inspect(
+                    id = targetId,
+                    mode = mode,
+                    startLine = startLine,
+                    limit = limit,
+                    query = query,
+                    regex = regex,
+                    contextLines = contextLines,
+                )
+                val body = buildString {
+                    if (taskSnapshot != null) {
+                        appendLine("Task ID: ${taskSnapshot.taskId}")
+                        appendLine("Command: ${taskSnapshot.command}")
+                        appendLine("Status: ${taskSnapshot.status.name.lowercase()}")
+                        taskSnapshot.exitCode?.let { appendLine("Exit code: $it") }
+                        appendLine("Elapsed: ${CommandTaskManager.formatDuration(taskSnapshot.elapsedMillis())}")
+                        if (taskSnapshot.isDaemon) appendLine("Mode: daemon")
+                    } else {
+                        appendLine("Output ID: ${inspected.id}")
+                    }
+                    appendLine("Total lines: ${inspected.totalLines}, Total bytes: ${inspected.totalBytes}")
+                    if (inspected.truncatedOnDisk) {
+                        appendLine("Note: Output exceeded disk spool limit and was capped on disk.")
+                    }
+                    inspected.matchCount?.let { appendLine("Total matches: $it") }
+                    appendLine()
+                    append(inspected.content)
+                }.trimEnd()
+                ToolResult.ok(body, outputRefId = targetId)
             }
         }
-        readerThread.isDaemon = true
-        readerThread.start()
+    }
 
-        val deadline = System.nanoTime() + timeout.toNanos()
-        try {
-            while (process.isAlive && System.nanoTime() < deadline) {
-                delay(50)
+    private fun killTool(): ToolDefinition = ToolDefinition(
+        name = "kill",
+        description = "Terminate a running background shell command task started by run_command in this session.",
+        parameters = objectSchema(
+            properties = mapOf(
+                "task_id" to stringSchema("Command task ID to terminate (e.g. cmd-1)."),
+            ),
+            required = listOf("task_id"),
+        ),
+        requiresApproval = false,
+        cost = 1,
+    ) { args ->
+        safeToolResult {
+            withContext(Dispatchers.IO) {
+                val taskId = args.requiredString("task_id")
+                val (snapshot, preview) = effectiveCommandTaskManager.kill(taskId)
+                val content = buildString {
+                    appendLine("Task ID: ${snapshot.taskId}")
+                    appendLine("Status: ${snapshot.status.name.lowercase()}")
+                    snapshot.exitCode?.let { appendLine("Exit code: $it") }
+                    appendLine("Elapsed: ${CommandTaskManager.formatDuration(snapshot.elapsedMillis())}")
+                    if (preview.isNotBlank()) {
+                        appendLine()
+                        appendLine("Last output:")
+                        append(preview)
+                    }
+                }.trimEnd()
+                ToolResult.ok(content, outputRefId = snapshot.taskId)
             }
-        } catch (error: CancellationException) {
-            destroyProcessTree(process)
-            throw error
         }
-        val decoded = decodeProcessOutput(output.toByteArray())
-        if (process.isAlive) {
-            destroyProcessTree(process)
-            readerThread.join(1_000)
-            return@withContext "Command execution timed out after ${timeout.seconds}s.\n${decoded}"
-        }
-        readerThread.join(1_000)
-        "Exit code: ${process.exitValue()}\n${decoded}"
     }
 
-    /**
-     * 子进程输出编码不可预知：可能是 UTF-8，也可能是宿主平台代码页
-     * （Windows 中文系统默认 GBK/CP936，部分程序甚至混用 UTF-8 与本地代码页）。
-     * 先严格按 UTF-8 解码，遇到非法字节序列再回退到平台默认 charset 与常见中文
-     * 代码页（GB18030 兼容 GBK，Java 内置、所有平台可用），避免在 UTF-8 环境下
-     * 把 GBK 输出渲染成乱码。GB18030/GBK 仅作为 UTF-8 失败时的兜底，对合法
-     * UTF-8 输出无影响。
-     */
-    internal fun decodeProcessOutput(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return ""
-        decodeStrict(bytes, StandardCharsets.UTF_8)?.let { return it }
-        val candidates = buildList {
-            add(Charset.defaultCharset().name())
-            addAll(listOf("gb18030", "gbk", "ms936"))
-        }
-        for (name in candidates) {
-            val charset = runCatching { Charset.forName(name) }.getOrNull() ?: continue
-            decodeStrict(bytes, charset)?.let { return it }
-        }
-        return String(bytes, StandardCharsets.ISO_8859_1)
-    }
+    internal fun decodeProcessOutput(bytes: ByteArray): String = ProcessOutputDecoder.decode(bytes)
 
-    private fun decodeStrict(bytes: ByteArray, charset: Charset): String? =
-        runCatching {
-            val decoder = charset.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        }.getOrNull()
-
-    private fun destroyProcessTree(process: Process) {
-        process.descendants().use { descendants ->
-            descendants.forEach { handle -> runCatching { handle.destroyForcibly() } }
-        }
-        process.destroyForcibly()
-    }
-
-    private fun validateBasicCommand(command: String, timeoutSeconds: Int) {
+    private fun validateBasicCommand(command: String, waitSeconds: Int) {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) throw IllegalArgumentException("command must not be empty.")
-        require(timeoutSeconds in 1..600) { "timeout_seconds must be between 1 and 600." }
+        require(waitSeconds in CommandTaskManager.MIN_WAIT_SECONDS..CommandTaskManager.MAX_WAIT_SECONDS) {
+            "wait_seconds must be between ${CommandTaskManager.MIN_WAIT_SECONDS} and ${CommandTaskManager.MAX_WAIT_SECONDS}."
+        }
     }
 
     private suspend fun safeToolResult(block: suspend () -> ToolResult): ToolResult =
@@ -446,7 +529,11 @@ class LocalTools(
     }
 
     private fun truncate(value: String): String =
-        if (value.length <= maxToolOutputChars) value else value.take(maxToolOutputChars) + "\n...[truncated]"
+        if (outputStore != null || value.length <= maxToolOutputChars) {
+            value
+        } else {
+            ToolOutputGuard.truncateHeadTail(value, maxToolOutputChars)
+        }
 
     private fun JsonObject.string(name: String): String? =
         (this[name] as? JsonPrimitive)?.contentOrNull
@@ -457,6 +544,9 @@ class LocalTools(
 
     private fun JsonObject.int(name: String): Int? =
         (this[name] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.boolean(name: String): Boolean? =
+        (this[name] as? JsonPrimitive)?.booleanOrNull
 
     private fun ApprovalResult.denialMessage(operation: String): String =
         when (source) {
@@ -490,5 +580,10 @@ fun stringSchema(description: String): JsonObject = buildJsonObject {
 
 fun intSchema(description: String): JsonObject = buildJsonObject {
     put("type", "integer")
+    put("description", description)
+}
+
+fun booleanSchema(description: String): JsonObject = buildJsonObject {
+    put("type", "boolean")
     put("description", description)
 }

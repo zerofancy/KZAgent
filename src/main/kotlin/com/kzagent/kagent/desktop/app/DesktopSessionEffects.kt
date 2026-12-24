@@ -3,6 +3,8 @@ package com.kzagent.kagent.desktop.app
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
@@ -130,6 +132,27 @@ internal fun DesktopSessionEffects(
         val runtime = session.runtime ?: return@LaunchedEffect
         runtime.todoState.collect { snapshot ->
             session.todoSnapshot = snapshot
+        }
+    }
+
+    val effectScope = rememberCoroutineScope()
+    sessionManager.sessions.forEach { session ->
+        val runtime = session.runtime
+        if (runtime != null) {
+            key(session.id, runtime) {
+                LaunchedEffect(session, runtime) {
+                    runtime.commandTasks.collect { tasks ->
+                        session.backgroundTasks = tasks
+                    }
+                }
+                LaunchedEffect(session, runtime) {
+                    runtime.eventQueue.signals.collect {
+                        if (!session.isBusy && !runtime.eventQueue.isEmpty()) {
+                            drainDesktopBackgroundEvents(sessionManager, settingsState, effectScope, session)
+                        }
+                    }
+                }
+            }
         }
     }
 

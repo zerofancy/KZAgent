@@ -32,6 +32,19 @@ sealed class AgentMessage {
         override val role: String = "user"
     }
 
+    /**
+     * System-generated asynchronous event delivered to the session (e.g. background command completion).
+     * Persisted with its own role so UI can render it distinctly from human user messages.
+     */
+    data class BackgroundEvent(
+        val eventId: String,
+        val source: String,
+        val title: String,
+        val content: String,
+    ) : AgentMessage() {
+        override val role: String = "background_event"
+    }
+
     data class Assistant(
         val content: String?,
         val toolCalls: List<ModelToolCall> = emptyList(),

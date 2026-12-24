@@ -109,6 +109,12 @@ class SessionReader(private val sessionsDir: Path) {
                 content = obj["content"]?.jsonPrimitive?.content.orEmpty(),
             )
             "user" -> AgentMessage.User(content = obj["content"]?.jsonPrimitive?.content.orEmpty())
+            "background_event" -> AgentMessage.BackgroundEvent(
+                eventId = obj["event_id"]?.jsonPrimitive?.content.orEmpty(),
+                source = obj["source"]?.jsonPrimitive?.content.orEmpty(),
+                title = obj["title"]?.jsonPrimitive?.content.orEmpty(),
+                content = obj["content"]?.jsonPrimitive?.content.orEmpty(),
+            )
             "assistant" -> {
                 val content = obj["content"]?.jsonPrimitive?.contentOrNull
                 val reasoningContent = obj["reasoning_content"]?.jsonPrimitive?.contentOrNull

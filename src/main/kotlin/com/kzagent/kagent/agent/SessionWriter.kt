@@ -48,6 +48,12 @@ class SessionWriter(
                     put("content", message.content)
                 }
                 is AgentMessage.User -> put("content", message.content)
+                is AgentMessage.BackgroundEvent -> {
+                    put("event_id", message.eventId)
+                    put("source", message.source)
+                    put("title", message.title)
+                    put("content", message.content)
+                }
                 is AgentMessage.Assistant -> {
                     put("content", message.content)
                     put("tool_calls", JsonArray(message.toolCalls.map {

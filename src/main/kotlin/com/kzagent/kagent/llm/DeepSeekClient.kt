@@ -286,13 +286,10 @@ class DeepSeekClient private constructor(
 internal fun AgentMessage.toOpenAiJson(includeReasoningContent: Boolean = false): JsonObject = buildJsonObject {
     put(
         "role",
-        if (
-            this@toOpenAiJson is AgentMessage.Summary ||
-            this@toOpenAiJson is AgentMessage.ScopedInstruction
-        ) {
-            "system"
-        } else {
-            role
+        when (this@toOpenAiJson) {
+            is AgentMessage.Summary, is AgentMessage.ScopedInstruction -> "system"
+            is AgentMessage.BackgroundEvent -> "user"
+            else -> role
         },
     )
     when (this@toOpenAiJson) {
@@ -309,6 +306,13 @@ internal fun AgentMessage.toOpenAiJson(includeReasoningContent: Boolean = false)
             },
         )
         is AgentMessage.User -> put("content", content)
+        is AgentMessage.BackgroundEvent -> put(
+            "content",
+            buildString {
+                appendLine("[Background Event: $title]")
+                append(content)
+            },
+        )
         is AgentMessage.Assistant -> {
             put("content", content)
             // annotations and webSearchUsage are provider retrieval metadata and must not be sent back.

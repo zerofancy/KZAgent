@@ -5,6 +5,7 @@ import com.kzagent.kagent.llm.AssistantReply
 import com.kzagent.kagent.llm.ChatModel
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
+import com.kzagent.kagent.tools.ToolOutputGuard
 import com.kzagent.kagent.tools.ToolQuota
 import com.kzagent.kagent.tools.ToolRegistry
 import com.kzagent.kagent.tools.ToolResult
@@ -30,6 +31,8 @@ class CodingAgent(
     private val todoStore: TodoStore? = null,
     private val prepareTools: (suspend () -> ToolRegistry)? = null,
     private val toolNotice: () -> String? = { null },
+    private val outputGuard: ToolOutputGuard = ToolOutputGuard(contextWindowSize = contextWindowSize),
+    private val eventQueue: SessionEventQueue? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private var lastKnownContextTokens = 0
@@ -57,17 +60,37 @@ class CodingAgent(
     suspend fun runConversation(
         userPrompt: String,
         history: List<AgentMessage> = emptyList(),
+    ): AgentRunResult = runTurnMessages(
+        incomingMessages = listOf(AgentMessage.User(userPrompt)),
+        history = history,
+    )
+
+    suspend fun runBackgroundEvents(
+        events: List<SessionEvent>,
+        history: List<AgentMessage> = emptyList(),
+    ): AgentRunResult {
+        require(events.isNotEmpty()) { "events must not be empty." }
+        val eventMessages = events.map { it.toBackgroundEventMessage() }
+        eventMessages.forEach { observer.onBackgroundEvent(it) }
+        return runTurnMessages(
+            incomingMessages = eventMessages,
+            history = history,
+        )
+    }
+
+    private suspend fun runTurnMessages(
+        incomingMessages: List<AgentMessage>,
+        history: List<AgentMessage>,
     ): AgentRunResult {
         val turnTools = prepareTools?.invoke() ?: tools
         val schemaTokens = turnTools.estimatedSchemaTokens()
         var messages = completeToolResults(history.filter { it !is AgentMessage.System }).toMutableList()
         val system = AgentMessage.System(promptBuilder.build())
-        val userMessage = AgentMessage.User(userPrompt)
         val prospectiveTokens = estimateContextTokens(
             buildList {
                 add(system)
                 addAll(messages)
-                add(userMessage)
+                addAll(incomingMessages)
             },
         )
         val usageBeforeRun = maxOf(lastKnownContextTokens, prospectiveTokens + schemaTokens)
@@ -84,16 +107,18 @@ class CodingAgent(
                     buildList {
                         add(system)
                         addAll(messages)
-                        add(userMessage)
+                        addAll(incomingMessages)
                     },
                 ),
             )
         }
-        messages += userMessage
         if (history.isEmpty()) {
             sessionWriter.append(system)
         }
-        sessionWriter.append(messages.last())
+        for (incoming in incomingMessages) {
+            messages += incoming
+            sessionWriter.append(incoming)
+        }
         var contextTokens = 0
         val turnCitations = linkedMapOf<String, UrlCitation>()
         var turnWebSearchUsage: WebSearchUsage? = null
@@ -304,13 +329,18 @@ class CodingAgent(
                         )
                     }
                 }
-                observer.onToolResult(toolCall.name, result)
+                val guardedResult = outputGuard.guard(
+                    toolName = toolCall.name,
+                    result = result,
+                    existingOutputId = result.outputRefId,
+                )
+                observer.onToolResult(toolCall.name, guardedResult)
 
                 val toolMessage = AgentMessage.Tool(
                     toolCallId = toolCall.id,
                     name = toolCall.name,
-                    content = result.content,
-                    isError = result.isError,
+                    content = guardedResult.content,
+                    isError = guardedResult.isError,
                 )
                 messages += toolMessage
                 sessionWriter.append(toolMessage)
@@ -324,6 +354,15 @@ class CodingAgent(
                 )
                 messages += instructionMessage
                 sessionWriter.append(instructionMessage)
+            }
+
+            // 安全边界：所有工具结果配对写完后、下一次 model.chat 之前，将队列中到达的异步事件注入上下文。
+            val queuedEvents = eventQueue?.drainAll().orEmpty()
+            for (event in queuedEvents) {
+                val eventMessage = event.toBackgroundEventMessage()
+                messages += eventMessage
+                sessionWriter.append(eventMessage)
+                observer.onBackgroundEvent(eventMessage)
             }
         }
     }
@@ -347,6 +386,10 @@ class CodingAgent(
                     is AgentMessage.User -> {
                         appendLine("--- User ---")
                         appendLine(msg.content.take(2000))
+                    }
+                    is AgentMessage.BackgroundEvent -> {
+                        appendLine("--- BackgroundEvent[${msg.title}] ---")
+                        appendLine(msg.content.take(1000))
                     }
                     is AgentMessage.Assistant -> {
                         if (!msg.content.isNullOrBlank()) {
@@ -452,6 +495,8 @@ fun estimateContextTokens(messages: List<AgentMessage>): Int =
             is AgentMessage.ScopedInstruction ->
                 message.sourcePath.length + message.scopePath.length + message.content.length
             is AgentMessage.User -> message.content.length
+            is AgentMessage.BackgroundEvent ->
+                message.source.length + message.title.length + message.content.length
             // annotations and webSearchUsage are excluded because they are never sent back to the model API.
             is AgentMessage.Assistant -> message.content.orEmpty().length +
                 message.toolCalls.sumOf { it.name.length + it.argumentsJson.length } +
@@ -508,6 +553,7 @@ interface AgentObserver {
     ) = onAssistantMessage(content)
     suspend fun onToolCallStarted(name: String, argsJson: String) = Unit
     suspend fun onToolResult(name: String, result: ToolResult) = Unit
+    suspend fun onBackgroundEvent(event: AgentMessage.BackgroundEvent) = Unit
 }
 
 object NoOpAgentObserver : AgentObserver
@@ -515,7 +561,8 @@ object NoOpAgentObserver : AgentObserver
 private fun buildQuotaWarning(hasWebSearch: Boolean = false): String = buildString {
     appendLine("=== 配额提醒 ===")
     appendLine("工具调用消耗积分，不同操作成本不同：")
-    appendLine("- 读操作（list_files, read_file, search_text）: 1 积分")
+    appendLine("- 读操作（list_files, read_file, search_text, inspect）: 1 积分")
+    appendLine("- 终止后台命令（kill）: 1 积分")
     appendLine("- 写操作（apply_patch）: 2 积分")
     appendLine("- 终端操作（run_command）: 5 积分")
     appendLine("- 静态网页获取（fetch_web_page）: 5 积分")
@@ -556,7 +603,7 @@ internal fun buildModelContextMessages(
     }
     if (notices.isEmpty()) return listOf(system) + messages
 
-    val currentUserIndex = messages.indexOfLast { it is AgentMessage.User }
+    val currentUserIndex = messages.indexOfLast { it is AgentMessage.User || it is AgentMessage.BackgroundEvent }
     if (currentUserIndex < 0) {
         return buildList {
             add(system)
