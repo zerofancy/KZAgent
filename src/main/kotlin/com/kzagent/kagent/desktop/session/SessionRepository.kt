@@ -1,5 +1,6 @@
 package com.kzagent.kagent.desktop
 
+import com.kzagent.kagent.agent.SessionAttachmentFiles
 import com.kzagent.kagent.agent.SessionReader
 import com.kzagent.kagent.agent.SessionEntry
 import com.kzagent.kagent.config.AppDataDir
@@ -155,6 +156,12 @@ internal class FileSessionRepository(
             val outputsDir = ToolOutputFiles.forSession(sessionFile)
             if (Files.isDirectory(outputsDir)) {
                 Files.walk(outputsDir).use { stream ->
+                    stream.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } }
+                }
+            }
+            val attachmentsDir = SessionAttachmentFiles.forSession(sessionFile)
+            if (Files.isDirectory(attachmentsDir)) {
+                Files.walk(attachmentsDir).use { stream ->
                     stream.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } }
                 }
             }

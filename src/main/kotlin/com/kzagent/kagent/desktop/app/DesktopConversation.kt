@@ -44,10 +44,18 @@ import com.kzagent.kagent.desktop.Header
 import com.kzagent.kagent.desktop.MessageList
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.SessionManager
+import com.kzagent.kagent.desktop.ui.ImagePreviewState
+import com.kzagent.kagent.desktop.ui.PendingImageAttachment
 import com.kzagent.kagent.desktop.ui.SessionSidePanel
 import com.kzagent.kagent.desktop.ui.SessionTerminalPanel
 import com.kzagent.kagent.desktop.ui.TerminalResizeHandle
 import com.kzagent.kagent.desktop.ui.TerminalFocusState
+import com.kzagent.kagent.desktop.ui.chooseImageFiles
+import com.kzagent.kagent.desktop.ui.cleanupTemporaryImages
+import com.kzagent.kagent.desktop.ui.importImagePaths
+import com.kzagent.kagent.desktop.ui.importImagesFromTransferable
+import com.kzagent.kagent.desktop.ui.persistPendingImages
+import com.kzagent.kagent.desktop.ui.readClipboardImages
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
 import com.kzagent.kagent.desktop.terminal.terminalPanelHeight
 import com.kzagent.kagent.llm.AgentMessage
@@ -59,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal const val MAX_CONSECUTIVE_AUTO_WAKEUPS = 5
 
@@ -69,10 +78,12 @@ internal fun sendDesktopSessionMessage(
     scope: CoroutineScope,
     session: SessionData,
     text: String,
+    pendingImages: List<PendingImageAttachment> = emptyList(),
 ) {
     val submittedInput = text
+    val submittedImages = pendingImages.toList()
     val prompt = text.trim()
-    if (prompt.isEmpty()) return
+    if (prompt.isEmpty() && submittedImages.isEmpty()) return
     if (session.isBusy || state.deletingSkill) return
     session.isBusy = true
     session.consecutiveAutoWakeups = 0
@@ -83,14 +94,35 @@ internal fun sendDesktopSessionMessage(
             sessionManager.ensureRuntime(session,
                 createAgentObserver(session, settingsState.savedConfig?.approvalMode), refreshSkills = true)
             val currentRuntime = requireNotNull(session.runtime)
+            val persistedImages = if (submittedImages.isEmpty()) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.IO) {
+                    persistPendingImages(session.sessionFile, submittedImages)
+                }
+            }
             if (state.input == submittedInput) state.input = ""
-            session.messages.add(DisplayMessage("user", prompt, timestampMillis = Instant.now().toEpochMilli()))
+            if (submittedImages.isNotEmpty()) {
+                state.pendingImages.removeAll(submittedImages.toSet())
+                state.pendingImageError = null
+            }
+            session.messages.add(
+                DisplayMessage(
+                    role = "user",
+                    content = prompt,
+                    timestampMillis = Instant.now().toEpochMilli(),
+                    images = persistedImages,
+                ),
+            )
             val sessionId = session.id
             val titleRevision = session.titleRevision
             if (session.conversationHistory.none { it is AgentMessage.User }) {
+                val titleSource = prompt.ifBlank {
+                    "图片：" + persistedImages.joinToString(", ") { it.fileName.ifBlank { "image" } }
+                }
                 session.titleJob = scope.launch {
                     try {
-                        val title = currentRuntime.agent.generateTitle(prompt)
+                        val title = currentRuntime.agent.generateTitle(titleSource)
                         sessionManager.renameSessionIfRevisionMatches(sessionId, titleRevision, title)
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* Title generation must not fail the conversation. */ }
@@ -100,8 +132,9 @@ internal fun sendDesktopSessionMessage(
             // the in-memory history is only updated after a successful run.
             session.reloadSavedHistory()
             val result = currentRuntime.agent.runConversation(
-                prompt,
-                session.conversationHistory
+                userPrompt = prompt,
+                history = session.conversationHistory,
+                images = persistedImages,
             )
             session.conversationHistory = result.history
             session.usedTokens = result.totalTokens
@@ -192,7 +225,7 @@ internal fun DesktopConversation(
     sessionManager: SessionManager,
     settingsState: DesktopSessionSettingsState,
     terminalManager: SessionTerminalManager,
-    onSend: (SessionData, String) -> Unit,
+    onSend: (SessionData, String, List<PendingImageAttachment>) -> Unit,
 ) {
     val session = sessionManager.activeSession()
     val uiScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -267,6 +300,7 @@ internal fun DesktopConversation(
                                 workspace = session.workspace,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 locateQuestionRequest = locateQuestionRequest,
+                                onPreviewImage = { preview -> state.imagePreview = preview },
                             )
                             Spacer(Modifier.height(12.dp))
                             if (pendingQuestion != null) {
@@ -283,12 +317,55 @@ internal fun DesktopConversation(
                                 isBusy = session.isBusy,
                                 enabled = !state.deletingSkill && sessionManager.projectDataAvailable,
                                 onInputChange = { state.input = it },
-                                onSend = { onSend(session, state.input) },
+                                onSend = { onSend(session, state.input, state.pendingImages.toList()) },
                                 onTerminate = {
                                     session.currentJob?.cancel()
                                     session.status = "正在终止..."
                                 },
                                 focusRequester = composerFocus,
+                                pendingImages = state.pendingImages,
+                                imageError = state.pendingImageError,
+                                onPickImages = {
+                                    uiScope.launch {
+                                        val picked = runCatching { chooseImageFiles(session.workspace) }.getOrElse { error ->
+                                            state.pendingImageError = "选择图片失败：${error.message ?: error}"
+                                            return@launch
+                                        }
+                                        val result = withContext(Dispatchers.IO) {
+                                            importImagePaths(picked, state.pendingImages.size)
+                                        }
+                                        state.pendingImages.addAll(result.attachments)
+                                        state.pendingImageError = result.error
+                                    }
+                                },
+                                onPasteImages = {
+                                    val result = readClipboardImages(state.pendingImages.size)
+                                    if (result == null) {
+                                        false
+                                    } else {
+                                        state.pendingImages.addAll(result.attachments)
+                                        state.pendingImageError = result.error
+                                        true
+                                    }
+                                },
+                                onDropTransferable = { transferable ->
+                                    val result = importImagesFromTransferable(transferable, state.pendingImages.size)
+                                    if (result != null) {
+                                        state.pendingImages.addAll(result.attachments)
+                                        state.pendingImageError = result.error
+                                    }
+                                },
+                                onRemoveImage = { item ->
+                                    state.pendingImages.remove(item)
+                                    state.pendingImageError = null
+                                    cleanupTemporaryImages(listOf(item))
+                                },
+                                onPreviewImage = { index ->
+                                    val items = state.pendingImages.map { it.toPreviewItem() }
+                                    if (items.isNotEmpty()) {
+                                        state.imagePreview = ImagePreviewState(items, index)
+                                    }
+                                },
                             )
                         }
                         if (state.showSessionSidePanel) {

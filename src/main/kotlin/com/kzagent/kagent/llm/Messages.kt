@@ -28,7 +28,10 @@ sealed class AgentMessage {
         override val role: String = "project_instruction"
     }
 
-    data class User(val content: String) : AgentMessage() {
+    data class User(
+        val content: String,
+        val images: List<ImageAttachment> = emptyList(),
+    ) : AgentMessage() {
         override val role: String = "user"
     }
 
@@ -67,6 +70,16 @@ sealed class AgentMessage {
         override val role: String = "tool"
     }
 }
+
+@Serializable
+data class ImageAttachment(
+    val path: String,
+    val mimeType: String,
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val width: Int? = null,
+    val height: Int? = null,
+)
 
 data class ModelToolCall(
     val id: String,

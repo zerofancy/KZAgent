@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.material3.MaterialTheme
@@ -36,11 +39,17 @@ import androidx.compose.ui.layout.positionInParent
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.SubcomposeAsyncImage
+import com.kzagent.kagent.desktop.ui.ImagePreviewState
+import com.kzagent.kagent.desktop.ui.toPreviewItem
+import com.kzagent.kagent.llm.ImageAttachment
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
 import io.github.composefluent.FluentTheme
@@ -60,8 +69,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun MessageList(sessionId: String, messages: MutableList<DisplayMessage>, workspace: Path,
-    modifier: Modifier = Modifier, locateQuestionRequest: Int = 0) {
+internal fun MessageList(
+    sessionId: String,
+    messages: MutableList<DisplayMessage>,
+    workspace: Path,
+    modifier: Modifier = Modifier,
+    locateQuestionRequest: Int = 0,
+    onPreviewImage: (ImagePreviewState) -> Unit = {},
+) {
     val scrollState = remember(sessionId) { ScrollState(initial = 0) }
     val pending = messages.firstOrNull { it.userQuestions?.waiting == true }?.userQuestions
     var questionTop by remember(sessionId) { mutableStateOf(0) }
@@ -118,7 +133,7 @@ internal fun MessageList(sessionId: String, messages: MutableList<DisplayMessage
                         Box(Modifier.fillMaxWidth().onGloballyPositioned {
                             if (questions === pending) questionTop = it.positionInParent().y.roundToInt()
                         }) { UserQuestionCard(questions) }
-                    } else MessageRow(index, message, messages, workspace)
+                    } else MessageRow(index, message, messages, workspace, onPreviewImage)
                     if (index != messages.lastIndex) Spacer(Modifier.height(14.dp))
                 }
             }
@@ -167,7 +182,13 @@ internal fun messageListScrollBehavior(previousSessionId: String?, activeSession
 
 @Composable
 @Suppress("DEPRECATION")
-internal fun MessageRow(index: Int, message: DisplayMessage, messages: MutableList<DisplayMessage>, workspace: Path) {
+internal fun MessageRow(
+    index: Int,
+    message: DisplayMessage,
+    messages: MutableList<DisplayMessage>,
+    workspace: Path,
+    onPreviewImage: (ImagePreviewState) -> Unit = {},
+) {
     val (title, avatar) = when (message.role) {
         "user" -> "你" to "你"
         "assistant" -> "KZAgent" to "K"
@@ -236,7 +257,18 @@ internal fun MessageRow(index: Int, message: DisplayMessage, messages: MutableLi
                 Text(collapsedLabel, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                MessageContent(message, workspace)
+                if (message.images.isNotEmpty()) {
+                    MessageImageGallery(
+                        images = message.images,
+                        onPreviewImage = onPreviewImage,
+                    )
+                    if (message.content.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+                if (message.content.isNotBlank() || message.images.isEmpty()) {
+                    MessageContent(message, workspace, onPreviewImage = onPreviewImage)
+                }
                 if (message.annotations.isNotEmpty() || message.webSearchUsage?.hasUsage == true) {
                     Spacer(Modifier.height(10.dp))
                     WebSearchCitationsSection(
@@ -370,6 +402,74 @@ private fun WebSearchCitationsSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageImageGallery(
+    images: List<ImageAttachment>,
+    onPreviewImage: (ImagePreviewState) -> Unit,
+) {
+    val previewItems = remember(images) { images.map { it.toPreviewItem() } }
+    val cardShape = RoundedCornerShape(8.dp)
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        images.forEachIndexed { index, attachment ->
+            val previewItem = previewItems[index]
+            Column(
+                modifier = Modifier
+                    .width(152.dp)
+                    .clip(cardShape)
+                    .background(FluentTheme.colors.background.card.default, cardShape)
+                    .border(1.dp, FluentTheme.colors.stroke.card.default, cardShape)
+                    .clickable {
+                        onPreviewImage(ImagePreviewState(items = previewItems, initialIndex = index))
+                    }
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(FluentTheme.colors.background.layer.alt),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SubcomposeAsyncImage(
+                        model = previewItem.model,
+                        contentDescription = previewItem.title,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                        loading = {
+                            FluentText(
+                                "加载中…",
+                                style = FluentTheme.typography.caption,
+                                color = FluentTheme.colors.text.text.secondary,
+                            )
+                        },
+                        error = {
+                            FluentText(
+                                "图片不可用",
+                                style = FluentTheme.typography.caption,
+                                color = FluentTheme.colors.system.critical,
+                            )
+                        },
+                    )
+                }
+                FluentText(
+                    text = previewItem.title,
+                    style = FluentTheme.typography.caption,
+                    color = FluentTheme.colors.text.text.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

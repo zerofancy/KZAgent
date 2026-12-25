@@ -14,6 +14,7 @@ import com.kzagent.kagent.config.AotTrainingRun
 import com.kzagent.kagent.desktop.KZAgentFluentTheme
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.ui.ImagePreviewDialog
 import com.kzagent.kagent.desktop.update.DesktopUpdateDialog
 import com.kzagent.kagent.desktop.update.DesktopUpdateState
 import java.nio.file.Path
@@ -75,13 +76,19 @@ internal fun KZAgentDesktopApp(
                     updateSnapshot = updateSnapshot,
                     onCheckUpdates = updateState::checkForUpdates,
                     onOpenUpdateDialog = updateState::openUpdateDialog,
-                ) { session, text ->
-                    sendDesktopSessionMessage(state, sessionManager, settingsState, scope, session, text)
+                ) { session, text, pendingImages ->
+                    sendDesktopSessionMessage(state, sessionManager, settingsState, scope, session, text, pendingImages)
                 }
             }
         }
         DesktopSessionDialogs(state, sessionManager, scope, terminalManager)
         ProjectDialogs(state, sessionManager, scope)
+        state.imagePreview?.let { previewState ->
+            ImagePreviewDialog(
+                state = previewState,
+                onDismiss = { state.imagePreview = null },
+            )
+        }
         DesktopUpdateDialog(
             snapshot = updateSnapshot,
             onStartDownload = updateState::startDownload,

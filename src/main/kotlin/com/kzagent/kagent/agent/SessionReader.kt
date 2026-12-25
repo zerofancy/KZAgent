@@ -1,6 +1,7 @@
 package com.kzagent.kagent.agent
 
 import com.kzagent.kagent.llm.AgentMessage
+import com.kzagent.kagent.llm.ImageAttachment
 import com.kzagent.kagent.llm.ModelToolCall
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -49,10 +51,10 @@ class SessionReader(private val sessionsDir: Path) {
                 history.clear()
                 history += obj["messages"]?.jsonArray.orEmpty().map { messageElement ->
                     val messageObj = messageElement.jsonObject
-                    SessionEntry(parseObject(messageObj), parseTime(messageObj))
+                    SessionEntry(parseObject(messageObj, path), parseTime(messageObj))
                 }
             } else {
-                history += SessionEntry(parseObject(obj), parseTime(obj))
+                history += SessionEntry(parseObject(obj, path), parseTime(obj))
             }
         }
         return sanitizeEntries(history)
@@ -97,7 +99,7 @@ class SessionReader(private val sessionsDir: Path) {
         return completeToolEntries(sanitized)
     }
 
-    private fun parseObject(obj: JsonObject): AgentMessage {
+    private fun parseObject(obj: JsonObject, sessionFile: Path): AgentMessage {
         val role = obj["role"]?.jsonPrimitive?.content
             ?: throw IllegalArgumentException("Missing role in session line.")
         return when (role) {
@@ -108,7 +110,10 @@ class SessionReader(private val sessionsDir: Path) {
                 scopePath = obj["scope_path"]?.jsonPrimitive?.content.orEmpty(),
                 content = obj["content"]?.jsonPrimitive?.content.orEmpty(),
             )
-            "user" -> AgentMessage.User(content = obj["content"]?.jsonPrimitive?.content.orEmpty())
+            "user" -> AgentMessage.User(
+                content = obj["content"]?.jsonPrimitive?.content.orEmpty(),
+                images = parseImageAttachments(obj, sessionFile),
+            )
             "background_event" -> AgentMessage.BackgroundEvent(
                 eventId = obj["event_id"]?.jsonPrimitive?.content.orEmpty(),
                 source = obj["source"]?.jsonPrimitive?.content.orEmpty(),
@@ -143,6 +148,31 @@ class SessionReader(private val sessionsDir: Path) {
                 isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
             else -> throw IllegalArgumentException("Unknown role in session: $role")
+        }
+    }
+
+    private fun parseImageAttachments(obj: JsonObject, sessionFile: Path): List<ImageAttachment> {
+        val raw = runCatching { obj["images"]?.jsonArray }.getOrNull() ?: return emptyList()
+        return raw.mapNotNull { element ->
+            runCatching {
+                val item = element.jsonObject
+                val storedPath = item["path"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                val resolvedPath = SessionAttachmentStore.resolveStoredPath(sessionFile, storedPath)
+                val fileName = item["file_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val mimeType = item["mime_type"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf(String::isNotEmpty)
+                    ?: SessionAttachmentStore.detectMimeType(fileName.ifBlank { storedPath })
+                    ?: "image/png"
+                ImageAttachment(
+                    path = resolvedPath,
+                    mimeType = mimeType,
+                    fileName = fileName,
+                    sizeBytes = item["size_bytes"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    width = item["width"]?.jsonPrimitive?.intOrNull,
+                    height = item["height"]?.jsonPrimitive?.intOrNull,
+                )
+            }.getOrNull()
         }
     }
 

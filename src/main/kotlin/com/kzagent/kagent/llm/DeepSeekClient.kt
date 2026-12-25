@@ -305,7 +305,49 @@ internal fun AgentMessage.toOpenAiJson(includeReasoningContent: Boolean = false)
                 append(content)
             },
         )
-        is AgentMessage.User -> put("content", content)
+        is AgentMessage.User -> {
+            if (images.isEmpty()) {
+                put("content", content)
+            } else {
+                put(
+                    "content",
+                    buildJsonArray {
+                        if (content.isNotBlank()) {
+                            add(
+                                buildJsonObject {
+                                    put("type", "text")
+                                    put("text", content)
+                                },
+                            )
+                        }
+                        for (image in images) {
+                            val dataUrl = com.kzagent.kagent.agent.SessionAttachmentStore.readAsDataUrl(image)
+                            if (dataUrl != null) {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "image_url")
+                                        put(
+                                            "image_url",
+                                            buildJsonObject {
+                                                put("url", dataUrl)
+                                            },
+                                        )
+                                    },
+                                )
+                            } else {
+                                val label = image.fileName.ifBlank { image.path }
+                                add(
+                                    buildJsonObject {
+                                        put("type", "text")
+                                        put("text", "[Image unavailable: $label]")
+                                    },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+        }
         is AgentMessage.BackgroundEvent -> put(
             "content",
             buildString {

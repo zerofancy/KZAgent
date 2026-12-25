@@ -15,6 +15,13 @@ import com.kzagent.kagent.desktop.NewSessionScreen
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.ui.ImagePreviewState
+import com.kzagent.kagent.desktop.ui.PendingImageAttachment
+import com.kzagent.kagent.desktop.ui.chooseImageFiles
+import com.kzagent.kagent.desktop.ui.cleanupTemporaryImages
+import com.kzagent.kagent.desktop.ui.importImagePaths
+import com.kzagent.kagent.desktop.ui.importImagesFromTransferable
+import com.kzagent.kagent.desktop.ui.readClipboardImages
 import com.kzagent.kagent.desktop.update.DesktopUpdateSnapshot
 import com.kzagent.kagent.desktop.SettingsPanel
 import com.kzagent.kagent.desktop.McpPanel
@@ -35,7 +42,7 @@ internal fun DesktopSessionPane(
     updateSnapshot: DesktopUpdateSnapshot,
     onCheckUpdates: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
-    onSend: (SessionData, String) -> Unit,
+    onSend: (SessionData, String, List<PendingImageAttachment>) -> Unit,
 ) {
     if (state.showMcp) {
         val session = sessionManager.activeSessionOrNull()
@@ -113,10 +120,55 @@ internal fun DesktopSessionPane(
                 if (!state.draft.submitting) state.projectDialog = ProjectDialogState.create(state.draft.pendingWorkspace ?: state.draft.workspace)
             },
             onSettings = { state.showSettings = true },
+            onPickImages = {
+                val targetDraft = state.draft
+                scope.launch {
+                    val picked = runCatching { chooseImageFiles(targetDraft.workspace) }.getOrElse { error ->
+                        targetDraft.imageError = "选择图片失败：${error.message ?: error}"
+                        return@launch
+                    }
+                    val result = withContext(Dispatchers.IO) {
+                        importImagePaths(picked, targetDraft.pendingImages.size)
+                    }
+                    targetDraft.pendingImages.addAll(result.attachments)
+                    targetDraft.imageError = result.error
+                }
+            },
+            onPasteImages = {
+                val targetDraft = state.draft
+                val result = readClipboardImages(targetDraft.pendingImages.size)
+                if (result == null) {
+                    false
+                } else {
+                    targetDraft.pendingImages.addAll(result.attachments)
+                    targetDraft.imageError = result.error
+                    true
+                }
+            },
+            onDropTransferable = { transferable ->
+                val targetDraft = state.draft
+                val result = importImagesFromTransferable(transferable, targetDraft.pendingImages.size)
+                if (result != null) {
+                    targetDraft.pendingImages.addAll(result.attachments)
+                    targetDraft.imageError = result.error
+                }
+            },
+            onRemoveImage = { item ->
+                state.draft.pendingImages.remove(item)
+                state.draft.imageError = null
+                cleanupTemporaryImages(listOf(item))
+            },
+            onPreviewImage = { index ->
+                val items = state.draft.pendingImages.map { it.toPreviewItem() }
+                if (items.isNotEmpty()) {
+                    state.imagePreview = ImagePreviewState(items, index)
+                }
+            },
             onSend = {
                 if (state.draft.beginSubmission()) {
                     val submittedDraft = state.draft
                     val prompt = submittedDraft.input.text.toString()
+                    val submittedImages = submittedDraft.pendingImages.toList()
                     val submittedProject = com.kzagent.kagent.desktop.selectedDraftProject(submittedDraft, sessionManager.projects)
                     scope.launch {
                         try {
@@ -127,7 +179,10 @@ internal fun DesktopSessionPane(
                             settingsState.commitNewSessionPreferences(selection, approval)
                             val created = sessionManager.startNewSessionInProject(project.id, selection)
                             state.input = prompt
-                            onSend(created, prompt)
+                            state.pendingImages.clear()
+                            state.pendingImages.addAll(submittedImages)
+                            state.pendingImageError = null
+                            onSend(created, prompt, submittedImages)
                             state.showNewSession = false
                             state.draft = NewSessionDraft(project.workspace).also { it.selectProject(project) }
                             state.hasDraft = false

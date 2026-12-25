@@ -9,6 +9,8 @@ import com.kzagent.kagent.desktop.PendingApproval
 import com.kzagent.kagent.desktop.DisplayMessage
 import com.kzagent.kagent.desktop.SessionData
 import com.kzagent.kagent.desktop.UserQuestionState
+import com.kzagent.kagent.desktop.ui.ImagePreviewState
+import com.kzagent.kagent.desktop.ui.PendingImageAttachment
 import java.time.Instant
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.tools.ApprovalDecision
@@ -26,6 +28,9 @@ internal class DesktopSessionUiState(initialWorkspace: Path) {
     var hasDraft by mutableStateOf(true)
     var draft by mutableStateOf(NewSessionDraft(initialWorkspace))
     var input by mutableStateOf("")
+    val pendingImages = mutableStateListOf<PendingImageAttachment>()
+    var pendingImageError by mutableStateOf<String?>(null)
+    var imagePreview by mutableStateOf<ImagePreviewState?>(null)
     val pendingApprovals = mutableStateListOf<PendingApproval>()
     var showDeleteConfirmIndex by mutableStateOf(-1)
     var showRenameDialogIndex by mutableStateOf(-1)

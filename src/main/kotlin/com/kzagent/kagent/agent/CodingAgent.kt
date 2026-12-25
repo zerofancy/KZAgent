@@ -3,6 +3,7 @@ package com.kzagent.kagent.agent
 import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.AssistantReply
 import com.kzagent.kagent.llm.ChatModel
+import com.kzagent.kagent.llm.ImageAttachment
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.tools.ToolOutputGuard
@@ -60,8 +61,9 @@ class CodingAgent(
     suspend fun runConversation(
         userPrompt: String,
         history: List<AgentMessage> = emptyList(),
+        images: List<ImageAttachment> = emptyList(),
     ): AgentRunResult = runTurnMessages(
-        incomingMessages = listOf(AgentMessage.User(userPrompt)),
+        incomingMessages = listOf(AgentMessage.User(userPrompt, images)),
         history = history,
     )
 
@@ -385,7 +387,13 @@ class CodingAgent(
                 when (msg) {
                     is AgentMessage.User -> {
                         appendLine("--- User ---")
-                        appendLine(msg.content.take(2000))
+                        if (msg.content.isNotBlank()) {
+                            appendLine(msg.content.take(2000))
+                        }
+                        if (msg.images.isNotEmpty()) {
+                            val names = msg.images.joinToString(", ") { it.fileName.ifBlank { "image" } }
+                            appendLine("[Attached ${msg.images.size} image(s): $names]")
+                        }
                     }
                     is AgentMessage.BackgroundEvent -> {
                         appendLine("--- BackgroundEvent[${msg.title}] ---")
@@ -503,9 +511,12 @@ fun estimateContextTokens(messages: List<AgentMessage>): Int =
                 message.reasoningContent.orEmpty().length
             is AgentMessage.Tool -> message.name.length + message.content.length
         }
+        val imageTokens = if (message is AgentMessage.User) message.images.size * IMAGE_ESTIMATED_TOKENS else 0
         // Conservative language-agnostic approximation plus per-message framing.
-        (characters + 2) / 3 + 8
+        (characters + 2) / 3 + 8 + imageTokens
     }
+
+private const val IMAGE_ESTIMATED_TOKENS = 1024
 
 internal fun contextUsagePercent(tokens: Int, contextWindowSize: Int): Int {
     require(contextWindowSize > 0) { "contextWindowSize must be positive." }

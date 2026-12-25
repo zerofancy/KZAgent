@@ -1,6 +1,7 @@
 package com.kzagent.kagent.desktop
 
 import com.kzagent.kagent.llm.AgentMessage
+import com.kzagent.kagent.llm.ImageAttachment
 import com.kzagent.kagent.llm.UrlCitation
 import com.kzagent.kagent.llm.WebSearchUsage
 import com.kzagent.kagent.agent.SessionEntry
@@ -18,7 +19,8 @@ data class DisplayMessage(val role: String, val content: String, val collapsible
     val collapsed: Boolean = true, val timestampMillis: Long? = null,
     val userQuestions: UserQuestionState? = null,
     val annotations: List<UrlCitation> = emptyList(),
-    val webSearchUsage: WebSearchUsage? = null)
+    val webSearchUsage: WebSearchUsage? = null,
+    val images: List<ImageAttachment> = emptyList())
 
 fun List<AgentMessage>.toDisplayMessages(): List<DisplayMessage> =
     map { it to null }.projectDisplayMessages()
@@ -76,7 +78,7 @@ private fun parseQuestionAnswers(content: String, count: Int): List<UserQuestion
 }.getOrNull()
 
 internal fun AgentMessage.toDisplayMessage(timestampMillis: Long?): DisplayMessage? = when (this) {
-    is AgentMessage.User -> DisplayMessage("user", content, timestampMillis = timestampMillis)
+    is AgentMessage.User -> DisplayMessage("user", content, timestampMillis = timestampMillis, images = images)
     is AgentMessage.BackgroundEvent -> DisplayMessage(
         role = "background_event",
         content = if (title.isNotBlank()) "$title\n\n$content" else content,

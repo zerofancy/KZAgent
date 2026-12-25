@@ -1,9 +1,11 @@
 package com.kzagent.kagent.desktop
 
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -17,9 +19,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import com.kzagent.kagent.config.ModelDescriptor
 import com.kzagent.kagent.config.ModelSelection
+import com.kzagent.kagent.desktop.ui.PendingImageAttachment
+import com.kzagent.kagent.desktop.ui.PendingImagesStrip
+import com.kzagent.kagent.desktop.ui.imageDropTarget
+import com.kzagent.kagent.desktop.ui.isPasteShortcut
 import com.kzagent.kagent.tools.ApprovalMode
 import io.github.composefluent.FluentTheme
 import io.github.composefluent.component.*
+import java.awt.datatransfer.Transferable
 import java.nio.file.Path
 
 /** A process-local draft, deliberately independent of persisted SessionData. */
@@ -49,11 +56,13 @@ internal class NewSessionDraft(val initialWorkspace: Path) {
     var model by mutableStateOf<ModelSelection?>(null)
     var approval by mutableStateOf<ApprovalMode?>(null)
     val input = TextFieldState()
+    val pendingImages = mutableStateListOf<PendingImageAttachment>()
+    var imageError by mutableStateOf<String?>(null)
     var submitting by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 
     fun beginSubmission(): Boolean {
-        if (submitting || input.text.isBlank()) return false
+        if (submitting || (input.text.isBlank() && pendingImages.isEmpty())) return false
         submitting = true
         error = null
         return true
@@ -75,16 +84,23 @@ internal fun NewSessionScreen(
     onCreateProject: () -> Unit,
     onSettings: () -> Unit,
     onSend: () -> Unit,
+    onPickImages: () -> Unit = {},
+    onPasteImages: () -> Boolean = { false },
+    onDropTransferable: (Transferable) -> Unit = {},
+    onRemoveImage: (PendingImageAttachment) -> Unit = {},
+    onPreviewImage: (Int) -> Unit = {},
 ) {
     var projectDialog by remember { mutableStateOf(false) }
     var approvalDialog by remember { mutableStateOf(false) }
     var confirmFull by remember { mutableStateOf(false) }
+    var draggingOver by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val inputScroll = rememberScrollState()
     val isMac = remember { System.getProperty("os.name").lowercase().contains("mac") }
     val enabled = !draft.submitting
     val selectedProject = selectedDraftProject(draft, projects)
-    val canSend = enabled && ready && configured && selectedProject != null && draft.input.text.isNotBlank()
+    val canSend = enabled && ready && configured && selectedProject != null &&
+        (draft.input.text.isNotBlank() || draft.pendingImages.isNotEmpty())
     val pendingMatches = draft.pendingWorkspace?.let { pending ->
         projects.filter { projectWorkspaceKey(it.workspace) == projectWorkspaceKey(pending) }
     }.orEmpty()
@@ -125,37 +141,97 @@ internal fun NewSessionScreen(
                 Button(onClick = onSettings, disabled = !enabled) { Text("打开设置") }
             }
             Text("任务", style = FluentTheme.typography.bodyStrong)
-            Box(Modifier.fillMaxWidth()) {
-                TextField(state = draft.input, enabled = enabled, isClearable = false,
-                    lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 5, maxHeightInLines = 10),
-                    scrollState = inputScroll, placeholder = { Text("向 KZAgent 描述任务…") },
-                    modifier = Modifier.fillMaxWidth().padding(end = 14.dp).focusRequester(inputFocus).onPreviewKeyEvent { event ->
-                        // Let the IME consume Enter when a candidate is being composed.
-                        if (draft.input.composition != null) return@onPreviewKeyEvent false
-                        when (resolveComposerKeyAction(event.key == Key.Enter, event.isCtrlPressed,
-                            event.isMetaPressed, isMac, event.type, false)) {
-                            ComposerKeyAction.Send -> { if (canSend) onSend(); true }
-                            ComposerKeyAction.InsertLineBreak -> {
-                                if (enabled) draft.input.edit {
-                                    val start = this.selection.min
-                                    replace(start, this.selection.max, "\n")
-                                    this.selection = androidx.compose.ui.text.TextRange(start + 1)
-                                }
-                                true
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imageDropTarget(
+                        enabled = enabled,
+                        onDraggingChanged = { draggingOver = it },
+                        onDropTransferable = onDropTransferable,
+                    )
+                    .then(
+                        if (draggingOver) {
+                            Modifier
+                                .border(2.dp, FluentTheme.colors.fillAccent.default, RoundedCornerShape(8.dp))
+                                .padding(8.dp)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (draft.pendingImages.isNotEmpty()) {
+                    PendingImagesStrip(
+                        attachments = draft.pendingImages,
+                        enabled = enabled,
+                        onRemove = onRemoveImage,
+                        onPreview = onPreviewImage,
+                    )
+                }
+                if (draggingOver) {
+                    Text(
+                        "松开鼠标以添加图片（支持 PNG、JPG、WebP、GIF）",
+                        style = FluentTheme.typography.caption,
+                        color = FluentTheme.colors.text.accent.primary,
+                    )
+                }
+                draft.imageError?.let {
+                    Text(it, style = FluentTheme.typography.caption, color = FluentTheme.colors.system.critical)
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    TextField(state = draft.input, enabled = enabled, isClearable = false,
+                        lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 5, maxHeightInLines = 10),
+                        scrollState = inputScroll, placeholder = { Text("向 KZAgent 描述任务，或粘贴/拖入图片…") },
+                        modifier = Modifier.fillMaxWidth().padding(end = 14.dp).focusRequester(inputFocus).onPreviewKeyEvent { event ->
+                            if (enabled && isPasteShortcut(
+                                    key = event.key,
+                                    isCtrlPressed = event.isCtrlPressed,
+                                    isMetaPressed = event.isMetaPressed,
+                                    isAltPressed = event.isAltPressed,
+                                    isMacOs = isMac,
+                                    eventType = event.type,
+                                )
+                            ) {
+                                if (onPasteImages()) return@onPreviewKeyEvent true
                             }
-                            ComposerKeyAction.Consume -> true
-                            else -> false
-                        }
-                    })
-                // The input lives inside a vertically scrolling column. Measure the field
-                // first, then constrain its scrollbar to the resulting height.
-                Box(Modifier.matchParentSize()) {
-                    VerticalScrollbar(rememberScrollbarAdapter(inputScroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+                            // Let the IME consume Enter when a candidate is being composed.
+                            if (draft.input.composition != null) return@onPreviewKeyEvent false
+                            when (resolveComposerKeyAction(event.key == Key.Enter, event.isCtrlPressed,
+                                event.isMetaPressed, isMac, event.type, false)) {
+                                ComposerKeyAction.Send -> { if (canSend) onSend(); true }
+                                ComposerKeyAction.InsertLineBreak -> {
+                                    if (enabled) draft.input.edit {
+                                        val start = this.selection.min
+                                        replace(start, this.selection.max, "\n")
+                                        this.selection = androidx.compose.ui.text.TextRange(start + 1)
+                                    }
+                                    true
+                                }
+                                ComposerKeyAction.Consume -> true
+                                else -> false
+                            }
+                        })
+                    // The input lives inside a vertically scrolling column. Measure the field
+                    // first, then constrain its scrollbar to the resulting height.
+                    Box(Modifier.matchParentSize()) {
+                        VerticalScrollbar(rememberScrollbarAdapter(inputScroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(onClick = onPickImages, disabled = !enabled) {
+                        Text(if (draft.pendingImages.isEmpty()) "添加图片" else "添加图片（${draft.pendingImages.size}）")
+                    }
+                    Text(
+                        if (isMac) "Enter 发送 · Command+Enter 换行 · 支持粘贴或拖入图片"
+                        else "Enter 发送 · Ctrl+Enter 换行 · 支持粘贴或拖入图片",
+                        color = FluentTheme.colors.text.text.secondary,
+                    )
                 }
             }
             draft.error?.let { Text(it, color = FluentTheme.colors.system.critical) }
-            Text(if (isMac) "Enter 发送 · Command+Enter 换行" else "Enter 发送 · Ctrl+Enter 换行",
-                color = FluentTheme.colors.text.text.secondary)
             AccentButton(onClick = onSend, disabled = !canSend) {
                 Text(if (draft.submitting) "正在创建…" else "发送 ↑")
             }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import com.kzagent.kagent.config.SecretRedactor
 import com.kzagent.kagent.desktop.SessionManager
 import com.kzagent.kagent.desktop.terminal.SessionTerminalManager
+import com.kzagent.kagent.desktop.ui.cleanupTemporaryImages
 import com.kzagent.kagent.desktop.update.DesktopUpdateState
 import java.nio.file.Path
 import kotlinx.coroutines.CancellationException
@@ -36,6 +37,8 @@ internal fun DesktopSessionEffects(
 
     DisposableEffect(sessionManager, settingsState, terminalManager, updateState) {
         onDispose {
+            cleanupTemporaryImages(state.pendingImages.toList())
+            cleanupTemporaryImages(state.draft.pendingImages.toList())
             updateState.close()
             terminalManager.close()
             sessionManager.close()

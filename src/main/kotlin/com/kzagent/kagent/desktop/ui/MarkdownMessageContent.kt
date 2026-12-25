@@ -1,6 +1,7 @@
 package com.kzagent.kagent.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.times
 import coil3.compose.SubcomposeAsyncImage
+import com.kzagent.kagent.desktop.ui.ImagePreviewItem
+import com.kzagent.kagent.desktop.ui.ImagePreviewState
 import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
 import com.mikepenz.markdown.compose.LocalReferenceLinkHandler
 import com.mikepenz.markdown.compose.LocalMarkdownColors
@@ -81,6 +84,7 @@ internal fun shouldRenderMarkdown(role: String): Boolean = role == "user" || rol
 internal fun MessageContent(
     message: DisplayMessage,
     workspace: Path,
+    onPreviewImage: ((ImagePreviewState) -> Unit)? = null,
 ) {
     if (!shouldRenderMarkdown(message.role)) {
         SelectionContainer {
@@ -119,7 +123,7 @@ internal fun MessageContent(
                 showHeader = true,
             )
         },
-        image = { SafeBlockMarkdownImage(it, workspace) },
+        image = { SafeBlockMarkdownImage(it, workspace, onPreviewImage) },
         inlineImage = { SafeInlineMarkdownImage(it, workspace, imageAltByLink) },
         table = { ScrollableMarkdownTable(it) },
         checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
@@ -350,6 +354,7 @@ internal fun escapeUnsupportedMarkdown(text: String): String {
 private fun SafeBlockMarkdownImage(
     model: MarkdownComponentModel,
     workspace: Path,
+    onPreviewImage: ((ImagePreviewState) -> Unit)? = null,
 ) {
     val referenceLinkHandler = LocalReferenceLinkHandler.current
     val link = model.node.findChildOfTypeRecursive(MarkdownElementTypes.LINK_DESTINATION)
@@ -363,10 +368,30 @@ private fun SafeBlockMarkdownImage(
         return
     }
 
+    val clickModifier = if (onPreviewImage != null) {
+        Modifier.clickable {
+            val previewItem = when (resolved) {
+                is ResolvedMarkdownImage.Local -> ImagePreviewItem(
+                    model = resolved.model,
+                    title = alt?.takeIf(String::isNotBlank) ?: resolved.path.fileName?.toString().orEmpty().ifBlank { "图片" },
+                    localPath = resolved.path,
+                )
+                is ResolvedMarkdownImage.Https -> ImagePreviewItem(
+                    model = resolved.model,
+                    title = alt?.takeIf(String::isNotBlank) ?: resolved.uri.toString(),
+                    remoteUrl = resolved.uri.toString(),
+                )
+            }
+            onPreviewImage(ImagePreviewState(listOf(previewItem)))
+        }
+    } else {
+        Modifier
+    }
+
     SubcomposeAsyncImage(
         model = resolved.model,
         contentDescription = alt,
-        modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).then(clickModifier),
         contentScale = ContentScale.Fit,
         loading = { ImageLoadingPlaceholder(Modifier.fillMaxWidth().height(120.dp)) },
         error = { ImageFallback(alt) },

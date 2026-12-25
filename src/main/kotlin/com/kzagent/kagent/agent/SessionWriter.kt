@@ -47,7 +47,21 @@ class SessionWriter(
                     put("scope_path", message.scopePath)
                     put("content", message.content)
                 }
-                is AgentMessage.User -> put("content", message.content)
+                is AgentMessage.User -> {
+                    put("content", message.content)
+                    if (message.images.isNotEmpty()) {
+                        put("images", JsonArray(message.images.map { image ->
+                            buildJsonObject {
+                                put("path", SessionAttachmentStore.toStoredPath(sessionPath, image.path))
+                                put("mime_type", image.mimeType)
+                                if (image.fileName.isNotBlank()) put("file_name", image.fileName)
+                                if (image.sizeBytes > 0L) put("size_bytes", image.sizeBytes)
+                                image.width?.let { put("width", it) }
+                                image.height?.let { put("height", it) }
+                            }
+                        }))
+                    }
+                }
                 is AgentMessage.BackgroundEvent -> {
                     put("event_id", message.eventId)
                     put("source", message.source)
