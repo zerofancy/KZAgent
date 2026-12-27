@@ -17,8 +17,8 @@ plugins {
     alias(libs.plugins.compose.desktop.keep.kit)
 }
 
-val appVersionName = "1.0.4"
-val appVersionCode = 3L
+val appVersionName = "1.0.6"
+val appVersionCode = 5L
 
 group = "com.kzagent"
 version = appVersionName
@@ -29,6 +29,7 @@ tasks.withType<JavaExec>().configureEach {
 
 val isMacOs = System.getProperty("os.name").lowercase().contains("mac")
 val isWindows = System.getProperty("os.name").lowercase().contains("windows")
+val isLinux = System.getProperty("os.name").lowercase().contains("linux")
 val windowsPackageVersion = appVersionName
 val windowsUpgradeUuid = "ca802488-32a0-4ea6-9d9f-d0d6b7c30f64"
 
@@ -157,6 +158,9 @@ compose.desktop {
             linux {
                 modules("jdk.security.auth")
                 iconFile.set(project.file("src/main/resources/icons/kzagent.png"))
+                shortcut = true
+                menuGroup = "Development"
+                appCategory = "devel"
             }
         }
         buildTypes.release.proguard {
@@ -375,6 +379,36 @@ if (isMacOs) {
                 "python3", layout.projectDirectory.file("packaging/macos/verify_aot.py").asFile.absolutePath,
                 releaseAppImage.get().asFile.absolutePath, releaseDmg.get().asFile.absolutePath,
             )
+        }
+    }
+}
+
+if (isLinux) {
+    val linuxDebResourcesDir = layout.buildDirectory.dir("compose/tmp/linuxDebResources")
+    val linuxIconSource = layout.projectDirectory.file("src/main/resources/icons/kzagent.png")
+
+    val prepareLinuxDebResources = tasks.register<Sync>("prepareLinuxDebResources") {
+        // JDK 25 jpackage ignores `--icon` when packaging a DEB from `--app-image` with
+        // `--linux-shortcut`, overwriting the app-image icon with its default 32x32 JavaApp.png
+        // unless `<packageName>.png` is supplied via `--resource-dir`.
+        from(linuxIconSource) {
+            rename { "KZAgent.png" }
+        }
+        into(linuxDebResourcesDir)
+    }
+
+    afterEvaluate {
+        tasks.withType<AbstractJPackageTask>().configureEach {
+            if (targetFormat == TargetFormat.Deb && appImage.isPresent) {
+                dependsOn(prepareLinuxDebResources)
+                inputs.dir(linuxDebResourcesDir)
+                freeArgs.addAll(
+                    listOf(
+                        "--resource-dir",
+                        linuxDebResourcesDir.get().asFile.absolutePath,
+                    ),
+                )
+            }
         }
     }
 }

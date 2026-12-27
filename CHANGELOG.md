@@ -1,5 +1,32 @@
 # 更新日志
 
+## 1.0.6 — 2026-12-27
+
+### 修复与兼容性
+
+- 修复 Linux Release DEB 安装包桌面图标显示为 Java 默认图标的问题：为基于 `--app-image` 的 Linux `jpackage` 打包任务补充 `--resource-dir` 并提供项目 `KZAgent.png`（1024×1024），避免 JDK 25 `jpackage` 忽略 `--icon` 并用默认 32×32 `JavaApp.png` 覆盖应用图标。
+
+### 验证
+
+- 完整单元测试套件通过：413 项测试，0 失败、0 跳过。
+- Linux x86_64 Release 全链路实测通过：`packageReleaseDeb`（核验包内 `/opt/kzagent/lib/KZAgent.png` 与项目 1024×1024 原图逐字节一致，且包含 `/opt/kzagent/lib/kzagent-KZAgent.desktop`、`xdg-desktop-menu` 注册脚本与 JDK 25 AOT 缓存 `app.aot`）、`verifyReleaseTerminal`、`verifyReleaseNativeCallbacks` 及 `keepKitReport`。
+
+## 1.0.5 — 2026-12-27
+
+### 新增与改进
+
+- 支持多模态图片输入与大图预览：桌面端会话输入框与开始新会话页支持通过文件选择、剪贴板粘贴或拖拽附加图片（支持纯图片发送），自动归档至会话专属 `.attachments/` 目录并随会话删除一并清理；消息流使用 Coil 3 渲染图片缩略图，并提供 Fluent 大图预览窗（支持缩放、多图切换、系统打开原图、定位文件夹与复制路径/链接），同时接入 Markdown 图片点击预览。
+- 新增异步后台命令执行、统一工具输出截断与会话事件自动唤醒：`run_command` 默认前台等待 15 秒后转入后台并支持 `daemon` 标记，新增 `inspect` 与 `kill` 工具支持按 `tail` / `range` / `search` 检索落盘输出及终止后台进程树；后台命令结束后通过会话事件队列自动唤醒或安全边界注入上下文；桌面端新增后台任务状态徽标与侧栏任务面板。
+
+### 修复与兼容性
+
+- 修复 Linux DEB 安装包未创建桌面启动器入口的问题：为 Linux 打包启用 `shortcut = true`、`menuGroup = "Development"` 与 `appCategory = "devel"`，安装后自动注册带图标的应用菜单项（`.desktop`），卸载时自动清理。
+
+### 验证
+
+- 完整单元测试套件通过：413 项测试，0 失败、0 跳过。
+- Linux x86_64 Release 全链路实测通过：`packageReleaseDeb`（内置 JDK 25 AOT 缓存 `app.aot` 及 `/opt/kzagent/lib/kzagent-KZAgent.desktop` 与 `xdg-desktop-menu` 安装脚本）、`verifyReleaseTerminal`、`verifyReleaseNativeCallbacks` 及 `keepKitReport`。
+
 ## 1.0.4 — 2026-12-17
 
 ### 修复与兼容性
