@@ -49,14 +49,19 @@ internal class DesktopSessionUiState(initialWorkspace: Path) {
     val approvalPolicy = ApprovalPolicy { request ->
         suspendCancellableCoroutine { continuation ->
             lateinit var approval: PendingApproval
-            approval = PendingApproval(request) { allowed ->
+            approval = PendingApproval(request) { allowed, rememberForSession ->
                 pendingApprovals.remove(approval)
                 if (continuation.isActive) {
                     continuation.resume(
                         ApprovalResult(
                             decision = if (allowed) ApprovalDecision.ALLOW else ApprovalDecision.DENY,
                             source = ApprovalSource.HUMAN,
-                            reason = if (allowed) "用户已批准。" else "用户已拒绝。",
+                            reason = when {
+                                allowed && rememberForSession -> "用户已批准并记住本会话规则。"
+                                allowed -> "用户已批准。"
+                                else -> "用户已拒绝。"
+                            },
+                            rememberForSession = allowed && rememberForSession,
                         ),
                     )
                 }

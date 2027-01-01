@@ -270,6 +270,78 @@ class CodingAgentTest {
         )
     }
 
+    @Test
+    fun quotaAutoExtensionPreservesAssistantToolSequenceAndDeliversNoticeOnNextTurn() = runBlocking {
+        val dir = Files.createTempDirectory("kagent-quota-sequence-test")
+        Files.writeString(dir.resolve("sample.txt"), "hello")
+        val sessionFile = dir.resolve("session.jsonl")
+        val capturedRequests = mutableListOf<List<AgentMessage>>()
+        val model = object : ChatModel {
+            var step = 0
+            override suspend fun chat(messages: List<AgentMessage>, tools: List<JsonObject>): AssistantReply {
+                capturedRequests += messages
+                step++
+                return when (step) {
+                    1 -> AssistantReply(
+                        content = null,
+                        toolCalls = listOf(
+                            ModelToolCall("call-1", "list_files", """{"path":"."}"""),
+                            ModelToolCall("call-2", "list_files", """{"path":"."}"""),
+                        ),
+                    )
+                    2 -> AssistantReply(
+                        content = null,
+                        toolCalls = listOf(
+                            ModelToolCall("call-3", "list_files", """{"path":"."}"""),
+                        ),
+                    )
+                    else -> AssistantReply(content = "all done")
+                }
+            }
+        }
+        val agent = CodingAgent(
+            model = model,
+            tools = LocalTools(PathGuard(dir), AlwaysApprovePolicy).registry(),
+            promptBuilder = PromptBuilder(dir),
+            sessionWriter = SessionWriter(sessionFile),
+            quota = ToolQuota(baseCredits = 1, extendAmount = 50, warningThreshold = 25),
+        )
+
+        val result = agent.runConversation("inspect twice")
+
+        assertEquals("all done", result.answer)
+        assertEquals(3, capturedRequests.size)
+
+        // Second request must keep Assistant(tool_calls) immediately followed by both Tool results.
+        val secondRequest = capturedRequests[1]
+        val assistantIdx = secondRequest.indexOfFirst { it is AgentMessage.Assistant && it.toolCalls.size == 2 }
+        assertTrue(assistantIdx >= 0)
+        val firstTool = assertIs<AgentMessage.Tool>(secondRequest[assistantIdx + 1])
+        val secondTool = assertIs<AgentMessage.Tool>(secondRequest[assistantIdx + 2])
+        assertEquals("call-1", firstTool.toolCallId)
+        assertEquals("call-2", secondTool.toolCallId)
+
+        // Quota extension notice must appear before the current User message, not inside tool pairing.
+        val userIdx = secondRequest.indexOfLast { it is AgentMessage.User }
+        val extensionIdx = secondRequest.indexOfFirst {
+            it is AgentMessage.System && it.content.contains("配额已自动扩容")
+        }
+        assertTrue(extensionIdx in 1 until userIdx)
+
+        // Third request must not repeat the one-shot extension notice.
+        assertTrue(
+            capturedRequests[2].none { it is AgentMessage.System && it.content.contains("配额已自动扩容") },
+        )
+
+        // Durable conversation history and persisted JSONL must not retain transient quota notices.
+        assertTrue(result.history.none { it is AgentMessage.System })
+        val reloaded = SessionReader(dir).loadFile(sessionFile)
+        val persistedSystems = reloaded.filterIsInstance<AgentMessage.System>()
+        assertEquals(1, persistedSystems.size)
+        assertTrue(persistedSystems.none { it.content.contains("配额已自动扩容") })
+        assertEquals(result.history, reloaded.filterNot { it is AgentMessage.System })
+    }
+
     private class CompressionModel : ChatModel {
         var lastMessages: List<AgentMessage> = emptyList()
 

@@ -41,6 +41,16 @@ class DesktopSessionUiStateTest {
         // A late UI callback after cancellation must not resume the cancelled request.
         pending.complete(true)
         assertTrue(cancelled.isCancelled)
+
+        // Session remember flag is forwarded only when approved.
+        val remembered = async(start = CoroutineStart.UNDISPATCHED) { state.approvalPolicy.approve(request) }
+        state.pendingApprovals.single().complete(allowed = true, rememberForSession = true)
+        assertTrue(remembered.await().rememberForSession)
+
+        val denied = async(start = CoroutineStart.UNDISPATCHED) { state.approvalPolicy.approve(request) }
+        state.pendingApprovals.single().complete(allowed = false, rememberForSession = true)
+        assertEquals(ApprovalDecision.DENY, denied.await().decision)
+        assertEquals(false, denied.await().rememberForSession)
     }
 
     @Test

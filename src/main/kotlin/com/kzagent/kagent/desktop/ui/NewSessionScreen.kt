@@ -282,8 +282,8 @@ internal fun NewSessionScreen(
                     Column(Modifier.fillMaxWidth()) {
                         Text(approvalModeLabel(mode))
                         Text(when (mode) {
-                            ApprovalMode.AUTO -> "静态规则、审批 Agent、必要时人工"
-                            ApprovalMode.MANUAL -> "所有受控操作逐次人工确认"
+                            ApprovalMode.AUTO -> "工作区内自由编排放行，高危/越界时人工确认"
+                            ApprovalMode.MANUAL -> "受控操作人工确认，支持本会话记住"
                             ApprovalMode.FULL -> "命令和外部读取直接放行"
                         }, color = if (mode == ApprovalMode.FULL) FluentTheme.colors.system.critical
                             else FluentTheme.colors.text.text.secondary)
@@ -293,7 +293,7 @@ internal fun NewSessionScreen(
         }
     }, primaryButtonText = "完成", closeButtonText = "关闭", onButtonClick = { approvalDialog = false })
     if (confirmFull) ContentDialog(title = "确认全部放行", visible = true,
-        content = { Text("全部放行会以当前系统用户权限直接执行命令，并允许读取工作区外或敏感文件，不会调用审批 Agent 或弹出人工确认。") },
+        content = { Text("全部放行会以当前系统用户权限直接执行命令，并允许读取工作区外或敏感文件，不再进行护栏拦截或弹出人工确认。") },
         primaryButtonText = "我了解风险，继续", closeButtonText = "取消", onButtonClick = {
             confirmFull = false
             if (it == ContentDialogButton.Primary) draft.approval = ApprovalMode.FULL

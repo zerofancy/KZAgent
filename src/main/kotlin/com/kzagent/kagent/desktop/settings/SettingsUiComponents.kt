@@ -85,8 +85,8 @@ internal fun ApprovalModeOption(
         ApprovalMode.FULL -> "全部放行"
     }
     val description = when (mode) {
-        ApprovalMode.AUTO -> "安全操作自动放行，其余由审批 Agent 或人工判断。"
-        ApprovalMode.MANUAL -> "所有命令和受保护文件读取都由人工确认。"
+        ApprovalMode.AUTO -> "工作区内命令与管道编排自动放行，仅在越界、不可逆或高危操作时人工确认。"
+        ApprovalMode.MANUAL -> "命令、外部读取和 MCP 工具由人工确认，支持按本会话记住同类操作。"
         ApprovalMode.FULL -> "以当前系统用户权限直接执行，并允许读取工作区外文件。"
     }
     val borderColor = if (selected) {

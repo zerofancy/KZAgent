@@ -24,8 +24,8 @@ import com.kzagent.kagent.tools.CommandTaskSnapshot
 import com.kzagent.kagent.tools.LocalTools
 import com.kzagent.kagent.tools.MimoWebSearchService
 import com.kzagent.kagent.tools.ModeApprovalPolicy
-import com.kzagent.kagent.tools.ModelApprovalAgent
 import com.kzagent.kagent.tools.PathGuard
+import com.kzagent.kagent.tools.SessionApprovalMemory
 import com.kzagent.kagent.tools.TodoTools
 import com.kzagent.kagent.tools.ToolOutputFiles
 import com.kzagent.kagent.tools.ToolOutputGuard
@@ -80,7 +80,8 @@ object AgentRuntimeFactory {
         val effectiveApprovalPolicy = ModeApprovalPolicy(
             mode = config.approvalMode,
             humanPolicy = approvalPolicy,
-            approvalAgent = ModelApprovalAgent(model),
+            approvalAgent = null,
+            sessionMemory = SessionApprovalMemory(),
         )
         val pathGuard = PathGuard(root)
         val instructionsLoader = AgentsInstructionsLoader(pathGuard.root)

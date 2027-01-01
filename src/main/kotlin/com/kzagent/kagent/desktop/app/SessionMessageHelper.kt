@@ -82,9 +82,9 @@ internal fun createAgentObserver(
             session.status = when (name) {
                 "run_command" -> when (approvalMode) {
                     ApprovalMode.MANUAL -> "等待命令审批..."
-                    ApprovalMode.AUTO -> "正在自动审批命令..."
+                    ApprovalMode.AUTO -> "检查命令护栏..."
                     ApprovalMode.FULL -> "执行命令..."
-                    null -> "正在自动审批命令..."
+                    null -> "检查命令护栏..."
                 }
                 "read_file" -> when (approvalMode) {
                     ApprovalMode.FULL -> "读取文件..."
@@ -111,7 +111,8 @@ internal fun createAgentObserver(
                 ),
             )
             session.status = when (result.approvalSource) {
-                ApprovalSource.STATIC_RULE -> "静态规则已放行：$name"
+                ApprovalSource.STATIC_RULE -> "工作区护栏已放行：$name"
+                ApprovalSource.SESSION_RULE -> "本会话规则已放行：$name"
                 ApprovalSource.APPROVAL_AGENT ->
                     if (result.isError) "审批 Agent 已拒绝：$name" else "审批 Agent 已放行：$name"
                 ApprovalSource.HUMAN ->

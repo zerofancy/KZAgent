@@ -207,7 +207,7 @@ class LocalToolsTest {
         val registry = LocalTools(PathGuard(dir), policy).registry()
 
         val result = registry.get("run_command")!!.handler(buildJsonObject {
-            put("command", "rm --version")
+            put("command", "echo ~/.ssh/id_rsa")
         })
 
         assertFalse(result.isError)

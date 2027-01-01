@@ -5,38 +5,96 @@ import com.kzagent.kagent.config.ModelSelection
 import com.kzagent.kagent.config.ProviderConfig
 import com.kzagent.kagent.config.ProviderKind
 import com.kzagent.kagent.config.SecretRedactor
+import java.io.IOException
 import java.time.Duration
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.math.min
+import okhttp3.Response
 
-class OpenAiCompatibleClient(
+internal data class RetryPolicy(
+    val maxAttempts: Int = 4,
+    val initialDelayMs: Long = 500L,
+    val maxDelayMs: Long = 30_000L,
+    val jitterRatio: Double = 0.2,
+    val nowMillis: () -> Long = System::currentTimeMillis,
+    val randomDouble: () -> Double = { Random.nextDouble() },
+) {
+    init {
+        require(maxAttempts >= 1) { "maxAttempts must be at least 1." }
+        require(initialDelayMs >= 0L) { "initialDelayMs must not be negative." }
+        require(maxDelayMs >= 0L) { "maxDelayMs must not be negative." }
+        require(jitterRatio in 0.0..1.0) { "jitterRatio must be between 0.0 and 1.0." }
+    }
+
+    fun delayMillisFor(attempt: Int, retryAfterMs: Long? = null): Long {
+        if (retryAfterMs != null) {
+            return retryAfterMs.coerceIn(0L, maxDelayMs)
+        }
+        val shift = (attempt - 1).coerceIn(0, 20)
+        val exponential = if (initialDelayMs == 0L) 0L else {
+            val factor = 1L shl shift
+            if (initialDelayMs > maxDelayMs / factor) maxDelayMs else initialDelayMs * factor
+        }
+        val base = exponential.coerceAtMost(maxDelayMs)
+        if (base == 0L || jitterRatio == 0.0) return base
+        // Symmetric jitter in [-jitterRatio, +jitterRatio] reduces synchronized retries across clients.
+        val delta = (randomDouble().coerceIn(0.0, 1.0) * 2.0 - 1.0) * jitterRatio
+        return (base * (1.0 + delta)).roundToLong().coerceIn(0L, maxDelayMs)
+    }
+
+    companion object {
+        val DEFAULT = RetryPolicy()
+    }
+}
+
+class OpenAiCompatibleClient internal constructor(
     private val providerId: String,
     private val providerConfig: ProviderConfig,
     private val selection: ModelSelection,
+    private val retryPolicy: RetryPolicy,
 ) : ChatModel, AutoCloseable {
+    constructor(
+        providerId: String,
+        providerConfig: ProviderConfig,
+        selection: ModelSelection,
+    ) : this(providerId, providerConfig, selection, RetryPolicy.DEFAULT)
+
     private val streamClient: OkHttpClient
     private val json: Json
+    // Runtime capability fallbacks so endpoints that reject stream_options or custom
+    // temperature degrade cleanly once without failing the whole session.
+    private val sendStreamOptions = AtomicBoolean(true)
+    private val sendTemperature = AtomicBoolean(
+        selection.supportsTemperature && !isFixedTemperatureModel(selection.modelId),
+    )
 
     init {
         require(providerId == selection.provider) { "Provider and model selection must match." }
@@ -47,13 +105,18 @@ class OpenAiCompatibleClient(
     override suspend fun chat(messages: List<AgentMessage>, tools: List<JsonObject>): AssistantReply {
         // Only buffered calls are retried: callers never see partial text or execute
         // tool calls from a discarded attempt. Streaming callbacks retain one-shot semantics.
-        for (attempt in 1..3) {
+        for (attempt in 1..retryPolicy.maxAttempts) {
             try {
                 return chatStreaming(messages, tools) { }
             } catch (error: ProviderApiException) {
-                if (!error.retryable || attempt == 3) throw error
+                if (!error.retryable || attempt >= retryPolicy.maxAttempts) throw error
                 currentCoroutineContext().ensureActive()
-                delay(500L * attempt)
+                delay(retryPolicy.delayMillisFor(attempt, error.retryAfterMs))
+            } catch (error: IOException) {
+                // Ensure coroutine cancellation propagates immediately instead of retrying a canceled call.
+                currentCoroutineContext().ensureActive()
+                if (!isRetryableNetworkError(error) || attempt >= retryPolicy.maxAttempts) throw error
+                delay(retryPolicy.delayMillisFor(attempt))
             }
         }
         error("Unreachable")
@@ -64,45 +127,13 @@ class OpenAiCompatibleClient(
         tools: List<JsonObject>,
         onPartialContent: (String) -> Unit,
     ): AssistantReply = withContext(Dispatchers.IO) {
-        val requestBody = json.encodeToString(
-            ChatCompletionRequest.serializer(),
-            ChatCompletionRequest(
-                model = selection.modelId,
-                temperature = 0.2,
-                messages = messages.map {
-                    it.toOpenAiJson(includeReasoningContent = providerConfig.kind == ProviderKind.MIMOCODE)
-                },
-                tools = tools.takeIf { it.isNotEmpty() },
-                toolChoice = "auto".takeIf { tools.isNotEmpty() && selection.supportsToolChoice },
-                stream = true,
-            ),
-        )
-        val request = Request.Builder()
-            .url("${providerConfig.baseUrl.trimEnd('/')}/chat/completions")
-            .header("Authorization", "Bearer ${providerConfig.apiKey}")
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .post(requestBody.toRequestBody("application/json".toMediaType()))
-            .build()
-
-        val response = execute(request)
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.let { body ->
-                val source = body.source()
-                source.request(MAX_ERROR_BODY_BYTES + 1L)
-                val truncated = source.buffer.size > MAX_ERROR_BODY_BYTES
-                val text = source.readUtf8(min(source.buffer.size, MAX_ERROR_BODY_BYTES.toLong()))
-                if (truncated) "$text\n...[truncated]" else text
-            }.orEmpty()
-            response.close()
-            throw ProviderApiException(
-                message = formatProviderHttpError(providerConfig, response.code, errorBody),
-                statusCode = response.code,
-            )
+        val serializedMessages = messages.map {
+            it.toOpenAiJson(includeReasoningContent = providerConfig.kind == ProviderKind.MIMOCODE)
         }
+        val response = executeWithParameterFallback(serializedMessages, tools)
 
         response.use { resp ->
-            val body = resp.body ?: throw ProviderApiException("${providerConfig.name} API returned an empty streaming body.")
+            val body = resp.body
             val contentBuilder = StringBuilder()
             val reasoningBuilder = StringBuilder()
             val toolCallBuilders = mutableMapOf<Int, ToolCallBuilder>()
@@ -136,9 +167,12 @@ class OpenAiCompatibleClient(
                         )
                     }
                     chunk.error?.let { streamError ->
+                        val streamStatusCode = extractStreamErrorStatusCode(streamError.code)
                         throw ProviderApiException(
-                            "${providerConfig.name} API streaming error: " +
+                            message = "${providerConfig.name} API streaming error: " +
                                 SecretRedactor.redact(streamError.message),
+                            statusCode = streamStatusCode,
+                            retryable = streamStatusCode != null && isRetryableHttpStatus(streamStatusCode),
                         )
                     }
 
@@ -225,6 +259,72 @@ class OpenAiCompatibleClient(
         }
     }
 
+    private suspend fun executeWithParameterFallback(
+        serializedMessages: List<JsonObject>,
+        tools: List<JsonObject>,
+    ): Response {
+        while (true) {
+            val useStreamOptions = sendStreamOptions.get()
+            val useTemperature = sendTemperature.get()
+            val requestBody = json.encodeToString(
+                ChatCompletionRequest.serializer(),
+                ChatCompletionRequest(
+                    model = selection.modelId,
+                    temperature = DEFAULT_TEMPERATURE.takeIf { useTemperature },
+                    messages = serializedMessages,
+                    tools = tools.takeIf { it.isNotEmpty() },
+                    toolChoice = "auto".takeIf { tools.isNotEmpty() && selection.supportsToolChoice },
+                    stream = true,
+                    streamOptions = StreamOptions(includeUsage = true).takeIf { useStreamOptions },
+                ),
+            )
+            val request = Request.Builder()
+                .url("${providerConfig.baseUrl.trimEnd('/')}/chat/completions")
+                .header("Authorization", "Bearer ${providerConfig.apiKey}")
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .post(requestBody.toRequestBody("application/json".toMediaType()))
+                .build()
+
+            val response = execute(request)
+            if (response.isSuccessful) return response
+
+            val statusCode = response.code
+            val retryAfterHeader = response.header("Retry-After")
+            val errorBody = response.body.let { body ->
+                val source = body.source()
+                source.request(MAX_ERROR_BODY_BYTES + 1L)
+                val truncated = source.buffer.size > MAX_ERROR_BODY_BYTES
+                val text = source.readUtf8(min(source.buffer.size, MAX_ERROR_BODY_BYTES.toLong()))
+                if (truncated) "$text\n...[truncated]" else text
+            }
+            response.close()
+
+            if (statusCode == 400) {
+                var downgraded = false
+                if (useStreamOptions && isUnsupportedParameterError(errorBody, "stream_options")) {
+                    sendStreamOptions.set(false)
+                    downgraded = true
+                }
+                if (useTemperature && isUnsupportedParameterError(errorBody, "temperature")) {
+                    sendTemperature.set(false)
+                    downgraded = true
+                }
+                if (downgraded) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+
+            throw ProviderApiException(
+                message = formatProviderHttpError(providerConfig, statusCode, errorBody),
+                statusCode = statusCode,
+                retryable = isRetryableHttpStatus(statusCode),
+                retryAfterMs = parseRetryAfterMillis(retryAfterHeader, retryPolicy.nowMillis()),
+            )
+        }
+    }
+
     private suspend fun execute(request: Request): Response = suspendCancellableCoroutine { continuation ->
         val call = streamClient.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -263,6 +363,7 @@ class OpenAiCompatibleClient(
 
     private companion object {
         const val MAX_ERROR_BODY_BYTES = 16 * 1024
+        const val DEFAULT_TEMPERATURE = 0.2
     }
 }
 
@@ -279,6 +380,19 @@ class DeepSeekClient private constructor(
             } else {
                 ModelSelection("deepseek", AppConfig.DEFAULT_MODEL, config.contextWindowSize)
             },
+        ),
+    )
+
+    internal constructor(config: AppConfig, retryPolicy: RetryPolicy) : this(
+        OpenAiCompatibleClient(
+            providerId = "deepseek",
+            providerConfig = requireNotNull(config.deepSeek) { "DeepSeek is not configured." },
+            selection = if (config.defaultModel.provider == "deepseek") {
+                config.defaultModel
+            } else {
+                ModelSelection("deepseek", AppConfig.DEFAULT_MODEL, config.contextWindowSize)
+            },
+            retryPolicy = retryPolicy,
         ),
     )
 }
@@ -444,9 +558,77 @@ class ProviderApiException(
     val statusCode: Int? = null,
     cause: Throwable? = null,
     val retryable: Boolean = false,
+    val retryAfterMs: Long? = null,
 ) : RuntimeException(message, cause)
 
 typealias DeepSeekException = ProviderApiException
+
+internal fun isRetryableHttpStatus(statusCode: Int): Boolean =
+    statusCode == 408 ||
+        statusCode == 429 ||
+        statusCode == 500 ||
+        statusCode == 502 ||
+        statusCode == 503 ||
+        statusCode == 504 ||
+        statusCode == 529
+
+internal fun isRetryableNetworkError(error: IOException): Boolean =
+    error !is SSLException
+
+internal fun extractStreamErrorStatusCode(code: kotlinx.serialization.json.JsonElement?): Int? =
+    (code as? JsonPrimitive)?.let { primitive ->
+        primitive.intOrNull ?: primitive.contentOrNull?.trim()?.toIntOrNull()
+    }
+
+internal fun parseRetryAfterMillis(
+    headerValue: String?,
+    nowMillis: Long = System.currentTimeMillis(),
+): Long? {
+    val trimmed = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    trimmed.toLongOrNull()?.let { seconds ->
+        if (seconds < 0L) return null
+        return seconds.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L
+    }
+    return runCatching {
+        val targetMillis = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME)
+            .toInstant()
+            .toEpochMilli()
+        (targetMillis - nowMillis).coerceAtLeast(0L)
+    }.getOrNull()
+}
+
+private val FIXED_TEMPERATURE_MODEL_PATTERN = Regex("^o[134]($|[-._])")
+
+internal fun isFixedTemperatureModel(modelId: String): Boolean {
+    val bareName = modelId.trim()
+        .substringAfterLast('/')
+        .substringBefore(':')
+        .lowercase()
+    return FIXED_TEMPERATURE_MODEL_PATTERN.containsMatchIn(bareName)
+}
+
+private val UNSUPPORTED_PARAMETER_MARKERS = listOf(
+    "unsupported",
+    "not supported",
+    "does not support",
+    "unknown",
+    "unrecognized",
+    "extra_forbidden",
+    "unexpected",
+    "invalid",
+    "only the default",
+    "cannot be set",
+    "not allowed",
+    "forbidden",
+)
+
+internal fun isUnsupportedParameterError(errorBody: String, parameterName: String): Boolean {
+    if (errorBody.isBlank()) return false
+    if (!errorBody.contains(parameterName, ignoreCase = true)) return false
+    return UNSUPPORTED_PARAMETER_MARKERS.any { marker ->
+        errorBody.contains(marker, ignoreCase = true)
+    }
+}
 
 private fun providerJson(): Json = Json {
     ignoreUnknownKeys = true

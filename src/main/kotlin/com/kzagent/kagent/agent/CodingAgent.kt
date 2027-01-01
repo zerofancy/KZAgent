@@ -174,6 +174,7 @@ class CodingAgent(
     ): String {
         var contextTokens = 0
         var loopCount = 0
+        var pendingQuotaExtensionNotice: String? = null
         while (true) {
             loopCount++
             observer.onModelRequest(loopCount)
@@ -183,10 +184,12 @@ class CodingAgent(
                 system = system,
                 messages = messages,
                 quotaWarning = buildQuotaWarning(hasWebSearch = tools.get("web_search") != null).takeIf { quota.isLow },
+                quotaExtensionNotice = pendingQuotaExtensionNotice,
                 todoReminder = buildTodoReminder().takeIf { todoReminderInjected },
                 runtimeNotice = runtimeNotice,
             )
             val reply = model.chat(contextMessages, tools.toolSchemas())
+            pendingQuotaExtensionNotice = null
             val todoToolCalled = reply.toolCalls.any { it.name == "todo_read" || it.name == "todo_write" }
             todoStore?.recordAssistantTurn(
                 todoToolCalled = todoToolCalled,
@@ -228,6 +231,7 @@ class CodingAgent(
             // appended. Inserting a system message between parallel tool results
             // would break the assistant -> tool-results message sequence.
             val pendingInstructions = mutableListOf<LoadedAgentsInstruction>()
+            var quotaExtendedThisTurn = false
             for (toolCall in reply.toolCalls) {
                 val tool = tools.get(toolCall.name)
                 observer.onToolCallStarted(toolCall.name, tool?.sanitizeArguments?.invoke(toolCall.argumentsJson) ?: toolCall.argumentsJson)
@@ -261,10 +265,10 @@ class CodingAgent(
                     if (quota.isLow) {
                         val extended = quota.extend()
                         if (extended) {
-                            val extMsg = AgentMessage.System(
-                                "配额已自动扩容至 ${quota.remaining} 积分（第 ${quota.extensionsUsed} 次扩容），请继续工作。"
-                            )
-                            messages += extMsg
+                            // Never append a transient system message inside the tool-call
+                            // loop; defer the notice to the next turn's dynamic notices so
+                            // assistant -> tool pairing and prompt-cache prefix stay intact.
+                            quotaExtendedThisTurn = true
                         }
                     }
                     if (!quota.canAfford(cost)) {
@@ -346,6 +350,11 @@ class CodingAgent(
                 )
                 messages += toolMessage
                 sessionWriter.append(toolMessage)
+            }
+
+            if (quotaExtendedThisTurn) {
+                pendingQuotaExtensionNotice =
+                    "配额已自动扩容至 ${quota.remaining} 积分（第 ${quota.extensionsUsed} 次扩容），请继续工作。"
             }
 
             for (instruction in pendingInstructions) {
@@ -604,11 +613,13 @@ internal fun buildModelContextMessages(
     system: AgentMessage.System,
     messages: List<AgentMessage>,
     quotaWarning: String? = null,
+    quotaExtensionNotice: String? = null,
     todoReminder: String? = null,
     runtimeNotice: String? = null,
 ): List<AgentMessage> {
     val notices = buildList {
         quotaWarning?.let { add(AgentMessage.System(it)) }
+        quotaExtensionNotice?.let { add(AgentMessage.System(it)) }
         todoReminder?.let { add(AgentMessage.System(it)) }
         runtimeNotice?.let { add(AgentMessage.System(it)) }
     }

@@ -61,6 +61,7 @@ data class ModelSelection(
     val modelId: String,
     val contextWindowSize: Int? = null,
     val supportsToolChoice: Boolean = true,
+    val supportsTemperature: Boolean = true,
 ) {
     init {
         require(modelId.isNotBlank()) { "Model id must not be blank." }
@@ -78,12 +79,14 @@ data class ModelDescriptor(
     val displayName: String = id,
     val contextWindowSize: Int? = null,
     val supportsToolChoice: Boolean = true,
+    val supportsTemperature: Boolean = true,
 ) {
     fun toSelection(): ModelSelection = ModelSelection(
         provider = provider,
         modelId = id,
         contextWindowSize = contextWindowSize,
         supportsToolChoice = supportsToolChoice,
+        supportsTemperature = supportsTemperature,
     )
 }
 

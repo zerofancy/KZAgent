@@ -26,6 +26,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DeepSeekClientTest {
+    private val fastRetryPolicy = RetryPolicy(
+        maxAttempts = 4,
+        initialDelayMs = 1L,
+        maxDelayMs = 10L,
+        jitterRatio = 0.0,
+    )
+
     @Test
     fun bufferedCallsRetryTruncatedStreamsWithoutKeepingPartialContent() = runBlocking {
         MockWebServer().use { server ->
@@ -33,7 +40,7 @@ class DeepSeekClientTest {
                 .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"discard me\"}}]}\n\n"))
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"complete\"}}]}\n\ndata: [DONE]\n\n"))
-            DeepSeekClient(testConfig(server)).use { client ->
+            DeepSeekClient(testConfig(server), fastRetryPolicy).use { client ->
                 assertEquals("complete", client.chat(listOf(AgentMessage.User("hello")), emptyList()).content)
                 assertEquals(2, server.requestCount)
                 assertEquals(server.takeRequest().body.readUtf8(), server.takeRequest().body.readUtf8())
@@ -44,16 +51,16 @@ class DeepSeekClientTest {
     @Test
     fun truncatedStreamsExhaustBoundedRetriesWithMetadataOnly() = runBlocking {
         MockWebServer().use { server ->
-            repeat(3) {
+            repeat(4) {
                 server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                     .setHeader("x-request-id", "request-123")
                     .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"private response\"},\"finish_reason\":\"stop\"}]}\n\n"))
             }
-            DeepSeekClient(testConfig(server)).use { client ->
+            DeepSeekClient(testConfig(server), fastRetryPolicy).use { client ->
                 val error = assertFailsWith<ProviderApiException> {
                     client.chat(listOf(AgentMessage.User("private prompt")), emptyList())
                 }
-                assertEquals(3, server.requestCount)
+                assertEquals(4, server.requestCount)
                 assertContains(error.message.orEmpty(), "requestId=request-123")
                 assertContains(error.message.orEmpty(), "finishReason=stop")
                 assertFalse(error.message.orEmpty().contains("private"))
@@ -66,7 +73,7 @@ class DeepSeekClientTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"))
-            DeepSeekClient(testConfig(server)).use { client ->
+            DeepSeekClient(testConfig(server), fastRetryPolicy).use { client ->
                 val partials = mutableListOf<String>()
                 assertFailsWith<ProviderApiException> {
                     client.chatStreaming(listOf(AgentMessage.User("hello")), emptyList()) { partials += it }
@@ -80,27 +87,35 @@ class DeepSeekClientTest {
     @Test
     fun openRouterStreamingErrorIsReportedInsteadOfReturningEmptyContent() = runBlocking {
         MockWebServer().use { server ->
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "text/event-stream")
-                    .setBody(
-                        "data: {\"error\":{\"code\":429,\"message\":\"rate limited\"},\"choices\":[]}" +
-                            "\n\ndata: [DONE]\n\n",
-                    ),
-            )
+            repeat(4) {
+                server.enqueue(
+                    MockResponse()
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody(
+                            "data: {\"error\":{\"code\":429,\"message\":\"rate limited\"},\"choices\":[]}" +
+                                "\n\ndata: [DONE]\n\n",
+                        ),
+                )
+            }
             val client = OpenAiCompatibleClient(
                 "openrouter",
                 ProviderConfig("openrouter", "OpenRouter", ProviderKind.OPENROUTER, "sk-or-test-secret", server.url("/api/v1").toString()),
                 ModelSelection("openrouter", "vendor/agent"),
+                fastRetryPolicy,
             )
 
-            val error = assertFailsWith<ProviderApiException> {
-                client.chat(listOf(AgentMessage.User("hello")), emptyList())
-            }
+            client.use {
+                val error = assertFailsWith<ProviderApiException> {
+                    it.chat(listOf(AgentMessage.User("hello")), emptyList())
+                }
 
-            assertContains(error.message.orEmpty(), "OpenRouter API streaming error")
-            assertContains(error.message.orEmpty(), "rate limited")
-            assertEquals("/api/v1/chat/completions", server.takeRequest().path)
+                assertEquals(429, error.statusCode)
+                assertTrue(error.retryable)
+                assertContains(error.message.orEmpty(), "OpenRouter API streaming error")
+                assertContains(error.message.orEmpty(), "rate limited")
+                assertEquals(4, server.requestCount)
+                assertEquals("/api/v1/chat/completions", server.takeRequest().path)
+            }
         }
     }
     @Test
@@ -158,6 +173,11 @@ class DeepSeekClientTest {
             assertEquals("deepseek-test", body["model"]?.jsonPrimitive?.content)
             assertEquals("auto", body["tool_choice"]?.jsonPrimitive?.content)
             assertTrue(body["stream"]?.jsonPrimitive?.content == "true")
+            assertEquals(
+                "true",
+                body["stream_options"]?.jsonObject?.get("include_usage")?.jsonPrimitive?.content,
+            )
+            assertEquals("0.2", body["temperature"]?.jsonPrimitive?.content)
             assertEquals("user", body["messages"]?.jsonArray?.single()?.jsonObject
                 ?.get("role")?.jsonPrimitive?.content)
             assertEquals(1, body["tools"]?.jsonArray?.size)
@@ -165,23 +185,183 @@ class DeepSeekClientTest {
     }
 
     @Test
-    fun httpErrorsAreBoundedRedactedAndNotRetried() = runBlocking {
+    fun nonRetryableHttpErrorsAreBoundedRedactedAndNotRetried() = runBlocking {
         MockWebServer().use { server ->
             val secret = "sk-abcdefghijklmnopqrstuvwxyz"
             server.enqueue(
                 MockResponse()
-                    .setResponseCode(503)
+                    .setResponseCode(403)
                     .setBody("$secret ${"x".repeat(20_000)}"),
             )
             val error = assertFailsWith<DeepSeekException> {
-                DeepSeekClient(testConfig(server)).chat(listOf(AgentMessage.User("hello")), emptyList())
+                DeepSeekClient(testConfig(server), fastRetryPolicy).use {
+                    it.chat(listOf(AgentMessage.User("hello")), emptyList())
+                }
             }
 
-            assertEquals(503, error.statusCode)
+            assertEquals(403, error.statusCode)
+            assertFalse(error.retryable)
             assertFalse(error.message.orEmpty().contains(secret))
             assertContains(error.message.orEmpty(), "***REDACTED***")
             assertContains(error.message.orEmpty(), "[truncated]")
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test
+    fun retriesTransientHttpErrorsAndNetworkDisconnects() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(429)
+                    .setHeader("Retry-After", "0")
+                    .setBody("""{"error":{"message":"too many requests"}}"""),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(503)
+                    .setBody("upstream unavailable"),
+            )
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n"),
+            )
+
+            DeepSeekClient(testConfig(server), fastRetryPolicy).use { client ->
+                val reply = client.chat(listOf(AgentMessage.User("hello")), emptyList())
+                assertEquals("recovered", reply.content)
+                assertEquals(4, server.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun retryPolicyComputesExponentialBackoffWithJitterAndRetryAfter() {
+        val deterministic = RetryPolicy(
+            maxAttempts = 4,
+            initialDelayMs = 500L,
+            maxDelayMs = 30_000L,
+            jitterRatio = 0.2,
+            randomDouble = { 0.5 }, // midpoint => 0 jitter
+        )
+        assertEquals(500L, deterministic.delayMillisFor(1))
+        assertEquals(1000L, deterministic.delayMillisFor(2))
+        assertEquals(2000L, deterministic.delayMillisFor(3))
+        assertEquals(4000L, deterministic.delayMillisFor(1, retryAfterMs = 4000L))
+        assertEquals(30_000L, deterministic.delayMillisFor(1, retryAfterMs = 120_000L))
+
+        val lowJitter = deterministic.copy(randomDouble = { 0.0 })
+        val highJitter = deterministic.copy(randomDouble = { 1.0 })
+        assertEquals(400L, lowJitter.delayMillisFor(1))
+        assertEquals(600L, highJitter.delayMillisFor(1))
+
+        assertEquals(2000L, parseRetryAfterMillis("2"))
+        assertEquals(0L, parseRetryAfterMillis("0"))
+        assertEquals(null, parseRetryAfterMillis("-1"))
+        val now = java.time.ZonedDateTime.parse(
+            "Fri, 01 Jan 2027 12:00:00 GMT",
+            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+        ).toInstant().toEpochMilli()
+        assertEquals(
+            5_000L,
+            parseRetryAfterMillis("Fri, 01 Jan 2027 12:00:05 GMT", nowMillis = now),
+        )
+    }
+
+    @Test
+    fun fallsBackWhenEndpointRejectsStreamOptionsOrTemperature() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("""{"error":{"message":"Unknown field: stream_options"}}"""),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("""{"error":{"message":"Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported."}}"""),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\ndata: [DONE]\n\n"),
+            )
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\ndata: [DONE]\n\n"),
+            )
+
+            DeepSeekClient(testConfig(server), fastRetryPolicy).use { client ->
+                assertEquals("first", client.chat(listOf(AgentMessage.User("one")), emptyList()).content)
+                assertEquals("second", client.chat(listOf(AgentMessage.User("two")), emptyList()).content)
+
+                val firstBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                val secondBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                val thirdBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+                val fourthBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+
+                assertTrue(firstBody["stream_options"] != null)
+                assertTrue(firstBody["temperature"] != null)
+                assertEquals(null, secondBody["stream_options"])
+                assertTrue(secondBody["temperature"] != null)
+                assertEquals(null, thirdBody["stream_options"])
+                assertEquals(null, thirdBody["temperature"])
+                // Subsequent call remembers the learned fallbacks without extra 400 round-trips.
+                assertEquals(null, fourthBody["stream_options"])
+                assertEquals(null, fourthBody["temperature"])
+            }
+        }
+    }
+
+    @Test
+    fun omitsTemperatureForFixedReasoningModelsAndMetadataDisabledModels() = runBlocking {
+        MockWebServer().use { server ->
+            repeat(3) {
+                server.enqueue(
+                    MockResponse()
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"),
+                )
+            }
+            val provider = ProviderConfig(
+                "openrouter",
+                "OpenRouter",
+                ProviderKind.OPENROUTER,
+                "sk-or-test-secret",
+                server.url("/api/v1").toString(),
+            )
+
+            OpenAiCompatibleClient(
+                "openrouter",
+                provider,
+                ModelSelection("openrouter", "openai/o3-mini"),
+                fastRetryPolicy,
+            ).use { it.chat(listOf(AgentMessage.User("hi")), emptyList()) }
+
+            OpenAiCompatibleClient(
+                "openrouter",
+                provider,
+                ModelSelection("openrouter", "vendor/custom", supportsTemperature = false),
+                fastRetryPolicy,
+            ).use { it.chat(listOf(AgentMessage.User("hi")), emptyList()) }
+
+            OpenAiCompatibleClient(
+                "openrouter",
+                provider,
+                ModelSelection("openrouter", "openai/gpt-4o"),
+                fastRetryPolicy,
+            ).use { it.chat(listOf(AgentMessage.User("hi")), emptyList()) }
+
+            val o3Body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val metadataBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val gpt4oBody = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+
+            assertEquals(null, o3Body["temperature"])
+            assertEquals(null, metadataBody["temperature"])
+            assertEquals("0.2", gpt4oBody["temperature"]?.jsonPrimitive?.content)
         }
     }
 

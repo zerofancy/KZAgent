@@ -80,7 +80,8 @@ class ModelCatalogService(
                         supportsToolChoice = true,
                     )
                     ProviderKind.OPENROUTER -> {
-                        val supportsTools = "tools" in model.supportedParameters.orEmpty()
+                        val supportedParams = model.supportedParameters.orEmpty()
+                        val supportsTools = "tools" in supportedParams
                         val textOutput = model.architecture?.outputModalities?.let { "text" in it } ?: true
                         if (!supportsTools || !textOutput) null else ModelDescriptor(
                             provider = provider.id,
@@ -88,7 +89,8 @@ class ModelCatalogService(
                             id = model.id,
                             displayName = model.name ?: model.id,
                             contextWindowSize = model.contextLength?.takeIf { it > 0 },
-                            supportsToolChoice = "tool_choice" in model.supportedParameters.orEmpty(),
+                            supportsToolChoice = "tool_choice" in supportedParams,
+                            supportsTemperature = model.supportedParameters?.let { "temperature" in it } ?: true,
                         )
                     }
                 }

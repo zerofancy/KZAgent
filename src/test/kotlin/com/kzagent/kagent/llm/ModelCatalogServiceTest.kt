@@ -42,6 +42,9 @@ class ModelCatalogServiceTest {
             server.enqueue(MockResponse().setBody("""
                 {"data":[
                   {"id":"vendor/agent","name":"Agent","context_length":200000,
+                   "supported_parameters":["tools","tool_choice","temperature"],
+                   "architecture":{"output_modalities":["text"]}},
+                  {"id":"vendor/reasoning","name":"Reasoning","context_length":128000,
                    "supported_parameters":["tools","tool_choice"],
                    "architecture":{"output_modalities":["text"]}},
                   {"id":"vendor/plain","supported_parameters":[],
@@ -60,9 +63,14 @@ class ModelCatalogServiceTest {
 
             val models = ModelCatalogService().loadProvider(config, config.providers.single())
 
-            assertEquals(listOf("vendor/agent"), models.map { it.id })
-            assertEquals(200_000, models.single().contextWindowSize)
-            assertTrue(models.single().supportsToolChoice)
+            assertEquals(listOf("vendor/agent", "vendor/reasoning"), models.map { it.id })
+            val agentModel = models.first { it.id == "vendor/agent" }
+            val reasoningModel = models.first { it.id == "vendor/reasoning" }
+            assertEquals(200_000, agentModel.contextWindowSize)
+            assertTrue(agentModel.supportsToolChoice)
+            assertTrue(agentModel.supportsTemperature)
+            assertFalse(reasoningModel.supportsTemperature)
+            assertFalse(reasoningModel.toSelection().supportsTemperature)
             val request = server.takeRequest()
             assertEquals("/api/v1/models?supported_parameters=tools", request.path)
             assertEquals("Bearer sk-or-test-secret", request.getHeader("Authorization"))

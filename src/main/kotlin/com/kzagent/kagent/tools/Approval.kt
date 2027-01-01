@@ -5,6 +5,7 @@ import com.kzagent.kagent.llm.AgentMessage
 import com.kzagent.kagent.llm.ChatModel
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -29,6 +30,7 @@ enum class ApprovalDecision {
 
 enum class ApprovalSource {
     STATIC_RULE,
+    SESSION_RULE,
     APPROVAL_AGENT,
     HUMAN,
     FULL_MODE,
@@ -38,6 +40,7 @@ data class ApprovalResult(
     val decision: ApprovalDecision,
     val source: ApprovalSource,
     val reason: String,
+    val rememberForSession: Boolean = false,
 ) {
     val allowed: Boolean get() = decision == ApprovalDecision.ALLOW
 }
@@ -47,6 +50,37 @@ data class RiskAssessment(val reasons: List<String> = emptyList()) {
 
     companion object {
         val NONE = RiskAssessment()
+    }
+}
+
+sealed interface ApprovalGrantKey {
+    data class CommandSignature(val executables: List<String>) : ApprovalGrantKey
+    data class McpTool(val serverId: String, val toolName: String) : ApprovalGrantKey
+    data class ExternalReadDirectory(val directory: Path) : ApprovalGrantKey
+}
+
+/**
+ * Per-session in-memory approval cache.
+ *
+ * Scoped strictly to one runtime/session so granting a non-high-risk command prefix,
+ * MCP tool, or external read directory never leaks across sessions or persists to disk.
+ */
+class SessionApprovalMemory {
+    private val grantedKeys = ConcurrentHashMap.newKeySet<ApprovalGrantKey>()
+
+    fun isGranted(request: ApprovalRequest): Boolean {
+        val key = request.sessionGrantKey() ?: return false
+        return key in grantedKeys
+    }
+
+    fun grant(request: ApprovalRequest): Boolean {
+        val key = request.sessionGrantKey() ?: return false
+        grantedKeys += key
+        return true
+    }
+
+    fun clear() {
+        grantedKeys.clear()
     }
 }
 
@@ -83,6 +117,44 @@ sealed interface ApprovalRequest {
     ) : ApprovalRequest
 }
 
+fun ApprovalRequest.sessionGrantKey(): ApprovalGrantKey? = when (this) {
+    is ApprovalRequest.CommandExecution -> {
+        // High-risk commands must always be confirmed individually so granting one
+        // destructive command never silently permits future destructive variants.
+        if (risk.isHighRisk) {
+            null
+        } else {
+            val executables = ShellCommandParser.parse(command)
+                .allSegments()
+                .mapNotNull { it.executable }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+            if (executables.isEmpty()) null else ApprovalGrantKey.CommandSignature(executables)
+        }
+    }
+    is ApprovalRequest.McpToolCall -> ApprovalGrantKey.McpTool(serverId, toolName)
+    is ApprovalRequest.ExternalFileRead -> {
+        // Sensitive files (e.g. .env, local.properties) always require per-call confirmation.
+        if (sensitive) {
+            null
+        } else {
+            val dir = (path.toAbsolutePath().normalize().parent ?: path.toAbsolutePath().normalize())
+            ApprovalGrantKey.ExternalReadDirectory(dir)
+        }
+    }
+}
+
+fun ApprovalRequest.sessionGrantLabel(): String? = when (val key = sessionGrantKey()) {
+    is ApprovalGrantKey.CommandSignature ->
+        "本会话记住：允许执行 ${key.executables.joinToString(" / ")} 类命令"
+    is ApprovalGrantKey.McpTool ->
+        "本会话记住：允许调用 MCP 工具 ${key.serverId} / ${key.toolName}"
+    is ApprovalGrantKey.ExternalReadDirectory ->
+        "本会话记住：允许读取此目录（${SecretRedactor.redact(key.directory.toString())}）"
+    null -> null
+}
+
 fun ApprovalRequest.actionLabel(): String = when (this) {
     is ApprovalRequest.McpToolCall -> "调用 MCP 工具"
     is ApprovalRequest.CommandExecution -> "执行命令"
@@ -115,12 +187,24 @@ object TerminalApprovalPolicy : ApprovalPolicy {
         if (request.risk.isHighRisk) {
             println("风险：${request.risk.reasons.joinToString("；")}")
         }
-        print("允许本次操作？输入完整的 'yes' 继续：")
-        val allowed = readlnOrNull()?.trim() == "yes"
+        val grantLabel = if (request.risk.isHighRisk) null else request.sessionGrantLabel()
+        if (grantLabel != null) {
+            print("允许本次操作？输入 'yes' 允许本次、'session'（$grantLabel），其他拒绝：")
+        } else {
+            print("允许本次操作？输入完整的 'yes' 继续：")
+        }
+        val input = readlnOrNull()?.trim().orEmpty()
+        val remember = grantLabel != null && input.equals("session", ignoreCase = true)
+        val allowed = input == "yes" || remember
         return ApprovalResult(
             decision = if (allowed) ApprovalDecision.ALLOW else ApprovalDecision.DENY,
             source = ApprovalSource.HUMAN,
-            reason = if (allowed) "用户已批准。" else "用户已拒绝。",
+            reason = when {
+                remember -> "用户已批准并记住本会话规则。"
+                allowed -> "用户已批准。"
+                else -> "用户已拒绝。"
+            },
+            rememberForSession = remember,
         )
     }
 }
@@ -209,28 +293,51 @@ class ModelApprovalAgent(
 class ModeApprovalPolicy(
     private val mode: ApprovalMode,
     private val humanPolicy: ApprovalPolicy,
-    private val approvalAgent: ApprovalAgent,
+    private val approvalAgent: ApprovalAgent? = null,
     private val staticRule: CommandStaticApprovalRule = CommandStaticApprovalRule,
+    private val sessionMemory: SessionApprovalMemory = SessionApprovalMemory(),
 ) : ApprovalPolicy {
     override suspend fun approve(request: ApprovalRequest): ApprovalResult {
         if (mode == ApprovalMode.FULL) {
             return ApprovalResult(ApprovalDecision.ALLOW, ApprovalSource.FULL_MODE, "完全放行模式已授权。")
         }
-        if (mode == ApprovalMode.MANUAL) return humanPolicy.approve(request)
+        if (sessionMemory.isGranted(request)) {
+            return ApprovalResult(ApprovalDecision.ALLOW, ApprovalSource.SESSION_RULE, "已命中本会话允许规则。")
+        }
+        if (mode == ApprovalMode.MANUAL) {
+            return approveWithHuman(request)
+        }
 
+        // AUTO mode: workspace guardrail fast-path for local commands so models can freely
+        // compose pipes, chains, and workspace scripts without blocking on an LLM call.
         if (request is ApprovalRequest.CommandExecution) {
-            if (request.risk.isHighRisk) return humanPolicy.approve(request)
-            if (staticRule.isSafe(request.command)) {
-                return ApprovalResult(ApprovalDecision.ALLOW, ApprovalSource.STATIC_RULE, "命中静态安全规则。")
+            if (request.risk.isHighRisk) {
+                return approveWithHuman(request)
+            }
+            if (staticRule.isSafe(request.command, workspace = request.workspace)) {
+                return ApprovalResult(ApprovalDecision.ALLOW, ApprovalSource.STATIC_RULE, "工作区护栏自动放行。")
             }
         }
 
-        val agentResult = approvalAgent.decide(request)
-        return if (agentResult.decision == ApprovalDecision.ASK_USER) {
-            humanPolicy.approve(request.withAdditionalRisk(agentResult.reason))
-        } else {
-            agentResult
+        val agent = approvalAgent
+        if (agent != null) {
+            val agentResult = agent.decide(request)
+            return if (agentResult.decision == ApprovalDecision.ASK_USER) {
+                approveWithHuman(request.withAdditionalRisk(agentResult.reason))
+            } else {
+                agentResult
+            }
         }
+
+        return approveWithHuman(request)
+    }
+
+    private suspend fun approveWithHuman(request: ApprovalRequest): ApprovalResult {
+        val result = humanPolicy.approve(request)
+        if (result.allowed && result.rememberForSession) {
+            sessionMemory.grant(request)
+        }
+        return result
     }
 
     private fun ApprovalRequest.withAdditionalRisk(reason: String): ApprovalRequest {
@@ -244,88 +351,294 @@ class ModeApprovalPolicy(
 }
 
 object CommandStaticApprovalRule {
-    private val shellSyntax = Regex("""[\r\n;&|<>`]|\$\(""")
-    private val safeReadCommands = setOf(
-        "pwd", "ls", "dir", "rg", "grep", "findstr", "get-childitem",
-        "get-content", "select-string", "cat", "type",
-    )
-    private val safeGitCommands = setOf("status", "diff", "log", "show", "rev-parse", "ls-files", "grep", "branch")
-
-    fun isSafe(command: String): Boolean {
-        val trimmed = command.trim()
-        if (trimmed.isEmpty() || shellSyntax.containsMatchIn(trimmed)) return false
-        val tokens = trimmed.split(Regex("""\s+"""))
-        val executable = tokens.first().trim('"', '\'').substringAfterLast('/').substringAfterLast('\\').lowercase()
-        if (executable in safeReadCommands) return true
-
-        if (executable == "git") {
-            val verb = tokens.getOrNull(1)?.lowercase() ?: return false
-            if (verb !in safeGitCommands || tokens.any { it == "-o" || it.startsWith("--output") }) {
-                return false
-            }
-            // `git branch` is only read-only without arguments or with --show-current.
-            return verb != "branch" || tokens.size == 2 ||
-                (tokens.size == 3 && tokens[2].equals("--show-current", ignoreCase = true))
-        }
-
-        val normalizedExecutable = executable.removeSuffix(".bat").removeSuffix(".cmd").removeSuffix(".exe")
-        val verb = when {
-            normalizedExecutable in setOf("gradle", "gradlew") ->
-                tokens.getOrNull(1)?.lowercase()?.takeIf {
-                    it in setOf("build", "test", "check", "lint", "assemble")
-                }
-            normalizedExecutable in setOf("mvn", "mvnw") ->
-                tokens.getOrNull(1)?.lowercase()?.takeIf { it in setOf("test", "verify", "package") }
-            normalizedExecutable == "cargo" ->
-                tokens.getOrNull(1)?.lowercase()?.takeIf { it in setOf("build", "test", "check", "clippy") }
-            normalizedExecutable == "dotnet" ->
-                tokens.getOrNull(1)?.lowercase()?.takeIf { it in setOf("build", "test") }
-            normalizedExecutable == "go" && tokens.getOrNull(1)?.equals("test", ignoreCase = true) == true -> "test"
-            normalizedExecutable in setOf("npm", "pnpm", "yarn") -> {
-                val first = tokens.getOrNull(1)?.lowercase()
-                (if (first == "run") tokens.getOrNull(2)?.lowercase() else first)
-                    ?.takeIf { it in setOf("build", "test", "lint") }
-            }
-            normalizedExecutable in setOf("pytest", "pytest3") -> "test"
-            normalizedExecutable in setOf("python", "python3") &&
-                tokens.getOrNull(1) == "-m" &&
-                tokens.getOrNull(2)?.lowercase() == "pytest" -> "test"
-            else -> null
-        }
-        return verb != null
+    /**
+     * Returns true when every subcommand in [command] stays inside workspace guardrails
+     * (no privilege escalation, destructive out-of-workspace deletion, irreversible remote
+     * git action, remote pipe-to-shell execution, or sensitive credential access).
+     */
+    fun isSafe(
+        command: String,
+        sensitivePathProtection: Boolean = false,
+        workspace: Path? = null,
+    ): Boolean {
+        if (command.isBlank()) return false
+        return !CommandRiskAnalyzer.assess(command, sensitivePathProtection, workspace).isHighRisk
     }
 }
 
 object CommandRiskAnalyzer {
-    private val dangerousCommand = Regex(
-        """(?i)(^|[;&|]\s*|\s)(rm|sudo|chmod|chown|mkfs|dd|shutdown|reboot|del|erase|rmdir|rd|format|diskpart|reg|sc|taskkill)\b""",
+    private val alwaysHighRiskExecutables = setOf(
+        "sudo", "su", "doas", "runas",
+        "mkfs", "dd", "fdisk", "parted", "format", "diskpart",
+        "shutdown", "reboot", "poweroff", "halt",
+        "reg", "sc", "taskkill",
     )
-    private val parentEscape = Regex("""(^|\s|["'])\.\.[/\\]""")
-    private val windowsAbsolute = Regex("""(?i)(^|\s|["'])[a-z]:[\\/]""")
-    private val uncPath = Regex("""(^|\s|["'])\\\\[^\\]""")
-    private val unixAbsolute = Regex("""(^|\s|["'])/(?![/?])""")
-    private val shellComposition = Regex("""[;&|<>`]|\$\(""")
+    private val deleteExecutables = setOf("rm", "rmdir", "del", "erase", "rd", "remove-item")
+    private val permissionExecutables = setOf("chmod", "chown", "chgrp", "icacls", "takeown")
+    private val downloadExecutables = setOf(
+        "curl", "wget", "irm", "iwr", "invoke-webrequest", "invoke-restmethod",
+    )
+    private val shellInterpreterExecutables = setOf(
+        "sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "iex", "invoke-expression",
+    )
+    private val harmlessRedirectionTargets = setOf("/dev/null", "nul", "&1", "&2", "&-")
+    private val systemProviderPattern = Regex("""(?i)\b(env|variable|cert|registry):""")
+    private val sensitiveCredentialMarkers = listOf(
+        ".ssh/", ".ssh\\", "id_rsa", "id_ed25519", "id_ecdsa",
+        ".aws/credentials", ".aws\\credentials", ".gnupg/", ".gnupg\\",
+        "/etc/shadow", "/etc/sudoers",
+    )
+    private val windowsAbsolutePattern = Regex("""(?i)^[a-z]:[\\/]""")
+    private val uncPathPattern = Regex("""^\\\\[^\\]""")
+    private val homeReferencePattern = Regex(
+        "^(~($|[\\\\/])|\\\$HOME($|[\\\\/])|\\\$\\{HOME\\}($|[\\\\/])|%USERPROFILE%($|[\\\\/]))",
+        RegexOption.IGNORE_CASE,
+    )
 
-    fun assess(command: String, sensitivePathProtection: Boolean): RiskAssessment {
-        val reasons = buildList {
-            if (command.contains('\n') || command.contains('\r')) add("包含多行 Shell 脚本")
-            if (dangerousCommand.containsMatchIn(command)) add("包含危险或系统级命令")
-            if (shellComposition.containsMatchIn(command)) add("包含管道、重定向或 Shell 组合语法")
-            if (
-                parentEscape.containsMatchIn(command) ||
-                windowsAbsolute.containsMatchIn(command) ||
-                uncPath.containsMatchIn(command) ||
-                unixAbsolute.containsMatchIn(command)
-            ) {
-                add("可能访问工作区外路径")
+    fun assess(
+        command: String,
+        sensitivePathProtection: Boolean,
+        workspace: Path? = null,
+    ): RiskAssessment {
+        val normalizedWorkspace = workspace?.toAbsolutePath()?.normalize()
+        val parsed = ShellCommandParser.parse(command)
+        val reasons = mutableListOf<String>()
+
+        evaluateParsed(
+            parsed = parsed,
+            sensitivePathProtection = sensitivePathProtection,
+            workspace = normalizedWorkspace,
+            reasons = reasons,
+        )
+
+        if (sensitivePathProtection && LocalTools.SENSITIVE_NAMES.any { containsSensitiveFileReference(command, it) }) {
+            reasons += "引用了受保护的敏感文件"
+        }
+        if (sensitiveCredentialMarkers.any { command.contains(it, ignoreCase = true) }) {
+            reasons += "引用了系统敏感凭据路径"
+        }
+        if (systemProviderPattern.containsMatchIn(command)) {
+            reasons += "引用了可能包含敏感信息的系统数据源"
+        }
+
+        return RiskAssessment(reasons.distinct())
+    }
+
+    private fun evaluateParsed(
+        parsed: ParsedShellCommand,
+        sensitivePathProtection: Boolean,
+        workspace: Path?,
+        reasons: MutableList<String>,
+    ) {
+        var escapedWorkspaceByCd = false
+        var previousSegment: ShellSegment? = null
+
+        for (segment in parsed.segments) {
+            val exe = segment.executable
+            if (exe != null) {
+                // 1. System-level / privilege escalation / disk & power commands
+                if (exe in alwaysHighRiskExecutables || exe.startsWith("mkfs.")) {
+                    reasons += "包含危险或系统级命令（$exe）"
+                }
+
+                // 2. Remote download piped directly into a shell interpreter (e.g. `curl ... | bash`)
+                if (
+                    segment.pipedFromPrevious &&
+                    previousSegment?.executable in downloadExecutables &&
+                    exe in shellInterpreterExecutables
+                ) {
+                    reasons += "包含直接执行远程下载脚本的管道"
+                }
+
+                // 3. Track directory escapes via `cd` / `pushd` / `set-location`
+                if (exe in setOf("cd", "pushd", "set-location")) {
+                    val target = segment.args.firstOrNull { !it.startsWith("-") }
+                    if (target == null || target == "-" || isOutsideWorkspacePath(target, workspace)) {
+                        escapedWorkspaceByCd = true
+                    } else {
+                        escapedWorkspaceByCd = false
+                    }
+                }
+
+                // 4. Deletion guardrails: allow cleaning ordinary workspace subpaths, block out-of-workspace / root / .git
+                if (exe in deleteExecutables) {
+                    val pathArgs = extractNonOptionArgs(segment.args)
+                    val recursive = segment.args.any { arg ->
+                        arg == "-r" || arg == "-R" || arg == "--recursive" ||
+                            arg.equals("/s", ignoreCase = true) ||
+                            (arg.startsWith("-") && !arg.startsWith("--") && ('r' in arg || 'R' in arg))
+                    }
+                    val dangerousTarget = escapedWorkspaceByCd || pathArgs.any { target ->
+                        isDangerousDeleteTarget(target, workspace, recursive)
+                    }
+                    if (dangerousTarget) {
+                        reasons += "包含危险或工作区外删除操作"
+                    }
+                }
+
+                // 5. Permission / ownership changes outside workspace (workspace `chmod +x gradlew` is allowed)
+                if (exe in permissionExecutables) {
+                    val pathArgs = extractNonOptionArgs(segment.args).drop(1) // first non-option is mode/owner
+                    if (escapedWorkspaceByCd || pathArgs.any { isOutsideWorkspacePath(it, workspace) }) {
+                        reasons += "可能修改工作区外文件权限"
+                    }
+                }
+
+                // 6. Irreversible or remote Git actions
+                if (exe == "git") {
+                    assessGitSegment(segment, reasons)
+                }
             }
-            if (sensitivePathProtection && LocalTools.SENSITIVE_NAMES.any { command.contains(it, ignoreCase = true) }) {
-                add("引用了受保护的敏感文件")
+
+            // 7. Output redirections pointing outside workspace (harmless `/dev/null`, `2>&1`, and temp dirs allowed)
+            for (redir in segment.redirections) {
+                if (redir.kind == RedirectionKind.OUTPUT) {
+                    if (!isHarmlessRedirectionTarget(redir.target) &&
+                        !isTempDirectoryPath(redir.target) &&
+                        (escapedWorkspaceByCd || isOutsideWorkspacePath(redir.target, workspace))
+                    ) {
+                        reasons += "输出重定向可能修改工作区外文件"
+                    }
+                }
             }
-            if (Regex("""(?i)\b(env|variable|cert|registry):""").containsMatchIn(command)) {
-                add("引用了可能包含敏感信息的系统数据源")
+
+            previousSegment = segment
+        }
+
+        for (embedded in parsed.embeddedCommands) {
+            evaluateParsed(embedded, sensitivePathProtection, workspace, reasons)
+        }
+    }
+
+    private fun assessGitSegment(segment: ShellSegment, reasons: MutableList<String>) {
+        // Skip global git flags such as `-C <dir>`, `-c k=v`, `--no-pager`.
+        var idx = 0
+        val args = segment.args
+        while (idx < args.size && args[idx].startsWith("-")) {
+            val flag = args[idx]
+            idx += if (flag in setOf("-C", "-c", "--git-dir", "--work-tree")) 2 else 1
+        }
+        val verb = args.getOrNull(idx)?.lowercase() ?: return
+        val rest = if (idx + 1 < args.size) args.subList(idx + 1, args.size) else emptyList()
+
+        when (verb) {
+            "push" -> {
+                val force = rest.any { it == "-f" || it == "--force" || it.startsWith("--force-with-lease") || it == "--delete" }
+                reasons += if (force) "包含强制推送或删除远端分支的 Git 操作" else "包含推送至远端仓库的 Git 操作"
+            }
+            "reset" -> {
+                if (rest.any { it == "--hard" || it == "--merge" }) {
+                    reasons += "包含不可逆的 Git 重置操作（git reset --hard）"
+                }
+            }
+            "clean" -> {
+                val hasForce = rest.any { arg ->
+                    arg == "--force" || (arg.startsWith("-") && !arg.startsWith("--") && 'f' in arg)
+                }
+                if (hasForce) {
+                    reasons += "包含不可逆清理未追踪文件的 Git 操作（git clean -f）"
+                }
+            }
+            "branch" -> {
+                if (rest.any { it == "-D" }) {
+                    reasons += "包含强制删除 Git 分支操作（git branch -D）"
+                }
+            }
+            "checkout" -> {
+                val dashDashIdx = rest.indexOf("--")
+                val targets = if (dashDashIdx >= 0) rest.drop(dashDashIdx + 1) else emptyList()
+                if (targets.any { it == "." || it == "./" || it == "*" }) {
+                    reasons += "包含批量丢弃工作区修改的 Git 操作"
+                }
+            }
+            "restore" -> {
+                val pathArgs = rest.filterNot { it.startsWith("-") }
+                if (pathArgs.any { it == "." || it == "./" || it == "*" }) {
+                    reasons += "包含批量丢弃工作区修改的 Git 操作"
+                }
             }
         }
-        return RiskAssessment(reasons.distinct())
+    }
+
+    private fun extractNonOptionArgs(args: List<String>): List<String> {
+        val result = mutableListOf<String>()
+        var afterDoubleDash = false
+        for (arg in args) {
+            if (!afterDoubleDash && arg == "--") {
+                afterDoubleDash = true
+                continue
+            }
+            if (!afterDoubleDash && (arg.startsWith("-") || arg.startsWith("/"))) {
+                // On Unix `/foo` is an absolute path, not a flag! Only treat short `/f`, `/s`, `/q`
+                // (1-2 alpha chars after `/`) as Windows cmd switches when not containing another slash.
+                val looksLikeWinFlag = arg.startsWith("/") && arg.length in 2..3 && arg.drop(1).all { it.isLetter() }
+                if (arg.startsWith("-") || looksLikeWinFlag) continue
+            }
+            result += arg
+        }
+        return result
+    }
+
+    private fun isDangerousDeleteTarget(target: String, workspace: Path?, recursive: Boolean): Boolean {
+        val trimmed = target.trim().trim('"', '\'')
+        if (trimmed.isEmpty()) return false
+        if (trimmed == "/" || trimmed == "\\" || trimmed == "." || trimmed == "./" || trimmed == ".\\" || trimmed == "..") {
+            return true
+        }
+        if (trimmed == "*" || trimmed == "./*" || trimmed == ".\\*") {
+            return recursive
+        }
+        if (isOutsideWorkspacePath(trimmed, workspace)) return true
+        val normalizedParts = trimmed.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+        if (normalizedParts.firstOrNull()?.equals(".git", ignoreCase = true) == true) return true
+        return false
+    }
+
+    private fun isHarmlessRedirectionTarget(target: String): Boolean =
+        target.trim().lowercase() in harmlessRedirectionTargets
+
+    private fun isTempDirectoryPath(target: String): Boolean {
+        val normalized = target.trim().replace('\\', '/').lowercase()
+        return normalized.startsWith("/tmp/") ||
+            normalized.startsWith("/var/tmp/") ||
+            normalized.startsWith("\$tmpdir/") ||
+            normalized.startsWith("\${tmpdir}/")
+    }
+
+    private fun isOutsideWorkspacePath(rawTarget: String, workspace: Path?): Boolean {
+        val target = rawTarget.trim().trim('"', '\'')
+        if (target.isEmpty()) return false
+        if (homeReferencePattern.containsMatchIn(target)) return true
+        if (uncPathPattern.containsMatchIn(target)) return true
+
+        val isUnixAbs = target.startsWith("/") && !target.startsWith("//")
+        val isWinAbs = windowsAbsolutePattern.containsMatchIn(target)
+        if (isUnixAbs || isWinAbs) {
+            if (workspace == null) return true
+            return runCatching {
+                val resolved = Path.of(target).toAbsolutePath().normalize()
+                !resolved.startsWith(workspace)
+            }.getOrDefault(true)
+        }
+
+        // Relative path: normalize segments to check if `..` escapes above workspace root.
+        val segments = target.replace('\\', '/').split('/')
+        var depth = 0
+        for (part in segments) {
+            when (part) {
+                "", "." -> Unit
+                ".." -> {
+                    depth--
+                    if (depth < 0) return true
+                }
+                else -> depth++
+            }
+        }
+        return false
+    }
+
+    private fun containsSensitiveFileReference(command: String, fileName: String): Boolean {
+        val escaped = Regex.escape(fileName)
+        return Regex("""(?i)(^|[\s"'/\\=:])$escaped($|[\s"'/\\;|&])""").containsMatchIn(command)
     }
 }

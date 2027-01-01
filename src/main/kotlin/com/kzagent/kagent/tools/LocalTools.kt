@@ -311,7 +311,7 @@ class LocalTools(
                     command = command,
                     timeout = waitDuration,
                     workspace = pathGuard.root,
-                    risk = CommandRiskAnalyzer.assess(command, sensitivePathProtection),
+                    risk = CommandRiskAnalyzer.assess(command, sensitivePathProtection, pathGuard.root),
                 ),
             )
             if (!approval.allowed) {

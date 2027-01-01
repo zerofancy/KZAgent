@@ -153,14 +153,22 @@ interface ChatModel {
 }
 
 @Serializable
+internal data class StreamOptions(
+    @SerialName("include_usage")
+    val includeUsage: Boolean,
+)
+
+@Serializable
 internal data class ChatCompletionRequest(
     val model: String,
-    val temperature: Double,
+    val temperature: Double? = null,
     val messages: List<JsonObject>,
     val tools: List<JsonObject>? = null,
     @SerialName("tool_choice")
     val toolChoice: String? = null,
     val stream: Boolean = false,
+    @SerialName("stream_options")
+    val streamOptions: StreamOptions? = null,
 )
 
 @Serializable
