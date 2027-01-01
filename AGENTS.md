@@ -62,8 +62,16 @@
      - 使用新的独立 `Idempotency-Key` 调用 `POST /api/v1/publish/kzagent/distributions`（`source = "r2"` 引用 `uploadId`，不重复提交 `downloadUrl` / `packageSize` / `checksum*`），并同时提供 `descriptionMarkdown` 与 `descriptionPlainText`。网络中断或可重试失败时必须沿用原幂等键与原始请求字节重放。
   5. 发布后验证：调用公开只读接口 `GET https://zp.ntutn.top/api/v1/updates?software=kzagent&os=<OS>&arch=<ARCH>&packageType=<TYPE>` 确认返回 `HTTP 200`、版本号、大小与 SHA-256 摘要一致，并对返回的 `downloadUrl` 执行 `HEAD` 校验 `HTTP 200` 与 `Content-Length`。
 
+## 文件规模
+
+- 项目文本文件默认不超过 500 行，包含空行与注释；检查范围为 Git 已跟踪文件及未被忽略的新增文件，跳过二进制文件、符号链接和已删除文件。
+- 优先按职责拆分，不通过压缩代码、删除必要说明或修改忽略规则规避限制。
+- 个别文件可在 `.codex/file-line-exceptions.json` 按精确相对路径登记 `reason` 和 `max_lines`；豁免仍有上限，禁止目录或通配豁免。存量豁免不意味着允许继续增长。
+- 完成修改前运行 `python3 scripts/check_file_lines.py`。Codex 项目级 Stop hook 使用同一检查器；超限时要求继续修复。
+- 首次启用或修改 `.codex/hooks.json` 后，在可信项目中通过 Codex CLI 的 `/hooks` 审阅并信任；未信任的 hook 不会执行。已有会话可能需要重新加载配置或重开。
+
 ## 验证
 
 - Windows 使用 `.\gradlew.bat test`。
 - macOS 和 Linux 使用 `./gradlew test`。
-- 提交代码前运行完整测试；测试应覆盖正常路径、失败路径、会话恢复和上下文压缩等受影响行为。
+- 提交代码前运行完整测试与 `python3 scripts/check_file_lines.py`；测试应覆盖正常路径、失败路径、会话恢复和上下文压缩等受影响行为。

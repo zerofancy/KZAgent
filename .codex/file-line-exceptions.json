@@ -1,0 +1,62 @@
+{
+  "README.md": {
+    "max_lines": 682,
+    "reason": "项目主说明文档存量内容较长；后续按专题拆分为独立文档并在 README 保留索引，期间不增加行数。"
+  },
+  "docs/skill-loading-spec.md": {
+    "max_lines": 567,
+    "reason": "存量 Skills 加载与管理规范文档；保留完整设计规格，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/agent/CodingAgent.kt": {
+    "max_lines": 642,
+    "reason": "Agent 核心循环存量实现，包含工具循环、上下文压缩与提示构建；后续拆分为循环执行与上下文压缩模块，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/desktop/settings/SettingsPanel.kt": {
+    "max_lines": 646,
+    "reason": "桌面设置页存量实现，包含 Provider、安全审批、命令行安装与应用更新分区；后续按分区拆分为独立组件，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/desktop/ui/MarkdownMessageContent.kt": {
+    "max_lines": 566,
+    "reason": "Markdown 消息渲染与表格/图片增强存量实现；后续按块级渲染与表格滚动拆分，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/desktop/update/DesktopUpdateDialog.kt": {
+    "max_lines": 541,
+    "reason": "桌面应用更新弹窗存量实现，覆盖多阶段下载与安装状态；后续拆分状态区与操作栏组件，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/desktop/update/DesktopUpdateState.kt": {
+    "max_lines": 570,
+    "reason": "桌面应用更新状态机存量实现，包含检查、下载与 Linux 安装编排；后续拆分为状态模型与安装执行器，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/llm/DeepSeekClient.kt": {
+    "max_lines": 654,
+    "reason": "OpenAI-compatible 流式客户端与重试/序列化存量实现；后续拆分为重试策略、消息映射与流式客户端，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/tools/Approval.kt": {
+    "max_lines": 644,
+    "reason": "审批模式、会话记忆、护栏风险分析与审批 Agent 存量集合；后续拆分为审批策略与护栏分析器，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/tools/LocalTools.kt": {
+    "max_lines": 589,
+    "reason": "本地文件、搜索、补丁与命令工具注册存量实现；后续按文件工具与命令工具拆分，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/tools/ShellCommandParser.kt": {
+    "max_lines": 516,
+    "reason": "跨平台 Shell 词法切分与重定向/命令替换解析器；后续拆分为词法扫描与段规约模块，期间不增加行数。"
+  },
+  "src/main/kotlin/com/kzagent/kagent/tools/WebPageService.kt": {
+    "max_lines": 518,
+    "reason": "公开静态网页请求、SSRF 校验与正文提取存量实现；后续拆分网络校验与 HTML 提取模块，期间不增加行数。"
+  },
+  "src/test/kotlin/com/kzagent/kagent/agent/CodingAgentTest.kt": {
+    "max_lines": 501,
+    "reason": "CodingAgent 存量测试集合；后续按工具循环、压缩与配额场景拆分测试类，期间不增加行数。"
+  },
+  "src/test/kotlin/com/kzagent/kagent/desktop/update/DesktopUpdateStateTest.kt": {
+    "max_lines": 573,
+    "reason": "应用更新状态机存量测试集合；后续按检查、下载与平台安装场景拆分测试类，期间不增加行数。"
+  },
+  "src/test/kotlin/com/kzagent/kagent/llm/DeepSeekClientTest.kt": {
+    "max_lines": 693,
+    "reason": "LLM 客户端存量测试集合，覆盖流式解析、重试、参数降级与多 Provider 适配；后续按职责拆分测试类，期间不增加行数。"
+  }
+}
