@@ -75,6 +75,7 @@ internal fun MessageList(
     workspace: Path,
     modifier: Modifier = Modifier,
     locateQuestionRequest: Int = 0,
+    streamingText: String? = null,
     onPreviewImage: (ImagePreviewState) -> Unit = {},
 ) {
     val scrollState = remember(sessionId) { ScrollState(initial = 0) }
@@ -90,6 +91,13 @@ internal fun MessageList(
     }
     LaunchedEffect(sessionId, locateQuestionRequest) {
         if (locateQuestionRequest > 0 && pending != null) scrollState.animateScrollTo(questionTop)
+    }
+    // Keep following the stream while the user is already at the bottom of the list.
+    LaunchedEffect(streamingText) {
+        if (streamingText != null && followingBottom && pending == null) {
+            withFrameNanos { }
+            scrollState.scrollTo(scrollState.maxValue)
+        }
     }
     val scope = rememberCoroutineScope()
     var displayedSessionId by remember { mutableStateOf<String?>(null) }
@@ -116,7 +124,7 @@ internal fun MessageList(
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.large)) {
         Column(Modifier.fillMaxSize().verticalScroll(scrollState)
             .padding(start = 22.dp, top = 22.dp, end = 70.dp, bottom = 70.dp)) {
-            if (messages.isEmpty()) {
+            if (messages.isEmpty() && streamingText.isNullOrBlank()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(42.dp).background(MaterialTheme.colorScheme.primaryContainer, androidx.compose.foundation.shape.CircleShape),
                         contentAlignment = Alignment.Center) { Text("✦", color = MaterialTheme.colorScheme.primary) }
@@ -136,6 +144,16 @@ internal fun MessageList(
                     } else MessageRow(index, message, messages, workspace, onPreviewImage)
                     if (index != messages.lastIndex) Spacer(Modifier.height(14.dp))
                 }
+            }
+            if (!streamingText.isNullOrBlank()) {
+                if (messages.isNotEmpty()) Spacer(Modifier.height(14.dp))
+                MessageRow(
+                    messages.size,
+                    DisplayMessage(role = "assistant", content = streamingText),
+                    messages,
+                    workspace,
+                    onPreviewImage,
+                )
             }
         }
         VerticalScrollbar(rememberScrollbarAdapter(scrollState),
@@ -290,185 +308,6 @@ internal fun MessageRow(
                     contentDescription = "复制消息",
                     modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WebSearchCitationsSection(
-    annotations: List<UrlCitation>,
-    webSearchUsage: WebSearchUsage?,
-) {
-    val usageSummary = formatWebSearchUsageSummary(webSearchUsage)
-    Layer(
-        modifier = Modifier.fillMaxWidth(),
-        shape = FluentTheme.shapes.control,
-        color = FluentTheme.colors.background.layer.alt,
-        border = BorderStroke(1.dp, FluentTheme.colors.stroke.card.default),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (annotations.isNotEmpty()) {
-                    FluentText(
-                        text = "参考来源（${annotations.size}）",
-                        style = FluentTheme.typography.bodyStrong,
-                        color = FluentTheme.colors.text.text.primary,
-                    )
-                } else {
-                    Spacer(Modifier.width(1.dp))
-                }
-                if (usageSummary != null) {
-                    FluentText(
-                        text = usageSummary,
-                        style = FluentTheme.typography.caption,
-                        color = FluentTheme.colors.text.text.secondary,
-                    )
-                }
-            }
-            annotations.forEachIndexed { index, citation ->
-                val safeUri = remember(citation.url) { parseSafeCitationUri(citation.url) }
-                val meta = listOfNotNull(
-                    citation.siteName?.takeIf(String::isNotBlank),
-                    citation.publishTime?.takeIf(String::isNotBlank),
-                ).joinToString(" · ")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .let { mod ->
-                            if (safeUri != null) {
-                                mod.clickable {
-                                    runCatching {
-                                        if (
-                                            Desktop.isDesktopSupported() &&
-                                            Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)
-                                        ) {
-                                            Desktop.getDesktop().browse(safeUri)
-                                        }
-                                    }
-                                }
-                            } else {
-                                mod
-                            }
-                        }
-                        .padding(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        FluentText(
-                            text = "[${index + 1}]",
-                            style = FluentTheme.typography.caption,
-                            color = FluentTheme.colors.fillAccent.default,
-                        )
-                        FluentText(
-                            text = formatCitationDisplayTitle(citation),
-                            style = FluentTheme.typography.body,
-                            color = if (safeUri != null) {
-                                FluentTheme.colors.fillAccent.default
-                            } else {
-                                FluentTheme.colors.text.text.primary
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (meta.isNotEmpty()) {
-                        FluentText(
-                            text = meta,
-                            style = FluentTheme.typography.caption,
-                            color = FluentTheme.colors.text.text.secondary,
-                            modifier = Modifier.padding(start = 24.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    FluentText(
-                        text = citation.url,
-                        style = FluentTheme.typography.caption,
-                        color = FluentTheme.colors.text.text.secondary,
-                        modifier = Modifier.padding(start = 24.dp),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MessageImageGallery(
-    images: List<ImageAttachment>,
-    onPreviewImage: (ImagePreviewState) -> Unit,
-) {
-    val previewItems = remember(images) { images.map { it.toPreviewItem() } }
-    val cardShape = RoundedCornerShape(8.dp)
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        images.forEachIndexed { index, attachment ->
-            val previewItem = previewItems[index]
-            Column(
-                modifier = Modifier
-                    .width(152.dp)
-                    .clip(cardShape)
-                    .background(FluentTheme.colors.background.card.default, cardShape)
-                    .border(1.dp, FluentTheme.colors.stroke.card.default, cardShape)
-                    .clickable {
-                        onPreviewImage(ImagePreviewState(items = previewItems, initialIndex = index))
-                    }
-                    .padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(104.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(FluentTheme.colors.background.layer.alt),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SubcomposeAsyncImage(
-                        model = previewItem.model,
-                        contentDescription = previewItem.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        loading = {
-                            FluentText(
-                                "加载中…",
-                                style = FluentTheme.typography.caption,
-                                color = FluentTheme.colors.text.text.secondary,
-                            )
-                        },
-                        error = {
-                            FluentText(
-                                "图片不可用",
-                                style = FluentTheme.typography.caption,
-                                color = FluentTheme.colors.system.critical,
-                            )
-                        },
-                    )
-                }
-                FluentText(
-                    text = previewItem.title,
-                    style = FluentTheme.typography.caption,
-                    color = FluentTheme.colors.text.text.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

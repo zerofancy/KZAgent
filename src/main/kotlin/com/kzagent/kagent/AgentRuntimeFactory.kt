@@ -161,6 +161,7 @@ object AgentRuntimeFactory {
             todoStore = todoStore,
             outputGuard = outputGuard,
             eventQueue = eventQueue,
+            maxParallelToolCalls = config.maxParallelToolCalls,
         )
         return AgentRuntime(
             workspace = pathGuard.root,

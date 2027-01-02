@@ -147,6 +147,7 @@ internal fun sendDesktopSessionMessage(
                 SecretRedactor.redact(e.message ?: e.toString())
             session.status = "请求失败"
         } finally {
+            session.streamingText = null
             session.isBusy = false
             session.currentJob = null
         }
@@ -207,6 +208,7 @@ internal fun drainDesktopBackgroundEvents(
             session.error = SecretRedactor.redact(e.message ?: e.toString())
             session.status = "后台处理失败"
         } finally {
+            session.streamingText = null
             session.isBusy = false
             session.currentJob = null
         }
@@ -300,6 +302,7 @@ internal fun DesktopConversation(
                                 workspace = session.workspace,
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
                                 locateQuestionRequest = locateQuestionRequest,
+                                streamingText = session.streamingText,
                                 onPreviewImage = { preview -> state.imagePreview = preview },
                             )
                             Spacer(Modifier.height(12.dp))

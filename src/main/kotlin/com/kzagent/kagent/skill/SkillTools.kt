@@ -27,6 +27,7 @@ fun SkillRegistry.readSkillTool(): ToolDefinition = ToolDefinition(
     ),
     requiresApproval = false,
     cost = 1,
+    parallelizable = true,
 ) { args ->
     val name = args.requiredString("name")
     val skill = find(name) ?: return@ToolDefinition ToolResult.error("Skill not found: $name")

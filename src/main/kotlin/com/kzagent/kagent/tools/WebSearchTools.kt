@@ -164,6 +164,7 @@ class WebSearchTools(
                 ),
                 requiresApproval = false,
                 cost = 5,
+                parallelizable = true,
             ) { args ->
                 val query = args.requiredQuery()
                 val maxResults = args.optionalMaxResults() ?: DEFAULT_MIMO_WEB_SEARCH_LIMIT

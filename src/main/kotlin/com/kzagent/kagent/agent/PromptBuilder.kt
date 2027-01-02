@@ -10,6 +10,10 @@ class PromptBuilder(
     private val webSearchEnabled: Boolean = false,
 ) {
     fun build(): String = buildString {
+        val readOnlyLookups = buildList {
+            addAll(listOf("read_file", "list_files", "search_text", "inspect", "fetch_web_page", "read_skill", "todo_read"))
+            if (webSearchEnabled) add("web_search")
+        }.joinToString(", ")
         append(
             """
             You are a minimal AI coding agent running in a Kotlin JVM application (CLI or Desktop GUI).
@@ -21,6 +25,7 @@ class PromptBuilder(
 
             Rules:
             - Use tools to inspect files before making claims about the repository.
+            - When an answer needs several independent read-only lookups ($readOnlyLookups), issue them together as multiple tool calls in the same response so the runtime can run them in parallel; results come back in the order you requested. Do not serialize independent lookups one round at a time. Keep apply_patch, run_command, kill and ask_user ordered, and wait for the result when a call depends on it.
             - Keep file access inside the workspace unless read_file access outside it is necessary; external reads are governed by the configured approval mode.
             - Prefer small, precise edits.
             - File edits with apply_patch are allowed without approval for workspace files.

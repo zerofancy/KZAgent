@@ -25,6 +25,7 @@ class TodoTools(private val store: TodoStore) {
         parameters = objectSchema(emptyMap(), emptyList()),
         requiresApproval = false,
         cost = 0,
+        parallelizable = true,
     ) {
         val snapshot = store.current()
         snapshot.error?.let { ToolResult.error(it) }

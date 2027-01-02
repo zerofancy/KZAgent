@@ -47,7 +47,15 @@ internal fun createAgentObserver(
             )
         }
         override suspend fun onModelRequest(turn: Int) {
+            session.streamingText = null
             session.status = "请求模型（第 ${turn} 轮）..."
+        }
+        override suspend fun onAssistantStreamReset() {
+            // A new attempt starts (including client retries); drop partial text from the last one.
+            session.streamingText = null
+        }
+        override suspend fun onAssistantDelta(delta: String) {
+            session.streamingText = session.streamingText.orEmpty() + delta
         }
         override suspend fun onAssistantMessage(content: String) {
             onAssistantMessage(content, emptyList(), null)
@@ -57,6 +65,7 @@ internal fun createAgentObserver(
             annotations: List<UrlCitation>,
             webSearchUsage: WebSearchUsage?,
         ) {
+            session.streamingText = null
             session.messages.add(
                 DisplayMessage(
                     role = "assistant",
@@ -68,6 +77,7 @@ internal fun createAgentObserver(
             )
         }
         override suspend fun onToolCallStarted(name: String, argsJson: String) {
+            session.streamingText = null
             val summary = formatToolCallSummary(name, argsJson)
             // ask_user is rendered by its session-scoped prompter at this exact point in the timeline.
             if (name != "ask_user") session.messages.add(

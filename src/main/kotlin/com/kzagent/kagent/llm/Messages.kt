@@ -145,6 +145,18 @@ data class AssistantReply(
 interface ChatModel {
     suspend fun chat(messages: List<AgentMessage>, tools: List<JsonObject>): AssistantReply
 
+    /**
+     * Buffered request that may report streaming partial text. [onAttemptStarted] fires before
+     * every attempt (including retries) so callers can discard output from a failed attempt.
+     * Implementations that cannot stream simply ignore both callbacks.
+     */
+    suspend fun chat(
+        messages: List<AgentMessage>,
+        tools: List<JsonObject>,
+        onAttemptStarted: () -> Unit,
+        onPartialContent: (String) -> Unit,
+    ): AssistantReply = chat(messages, tools)
+
     suspend fun chatStreaming(
         messages: List<AgentMessage>,
         tools: List<JsonObject>,

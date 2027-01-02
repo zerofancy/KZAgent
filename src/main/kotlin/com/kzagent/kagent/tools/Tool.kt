@@ -1,9 +1,17 @@
 package com.kzagent.kagent.tools
 
 import java.nio.file.Path
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+/**
+ * Default maximum in-flight parallel-safe tool calls per batch, matching the DSH agent loop.
+ * `1` executes parallel-safe calls serially; the limit bounds concurrency, not total call count.
+ */
+const val DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10
 
 data class ToolDefinition(
     val name: String,
@@ -11,6 +19,11 @@ data class ToolDefinition(
     val parameters: JsonObject,
     val requiresApproval: Boolean,
     val cost: Int = 1,
+    /**
+     * True for read-only tools without observable side effects. Consecutive calls to these tools
+     * in one assistant response are executed concurrently; results are still returned in order.
+     */
+    val parallelizable: Boolean = false,
     /** Computes the debit after arguments have passed JSON parsing. */
     val costForArguments: (JsonObject) -> Int = { cost },
     val sanitizeArguments: (String) -> String = { it },
@@ -78,4 +91,31 @@ class ToolRegistry(tools: List<ToolDefinition>) {
             )
         }
     }
+}
+
+fun objectSchema(properties: Map<String, JsonObject>, required: List<String>): JsonObject =
+    buildJsonObject {
+        put("type", "object")
+        put("properties", buildJsonObject {
+            for ((name, schema) in properties) {
+                put(name, schema)
+            }
+        })
+        put("required", JsonArray(required.map { JsonPrimitive(it) }))
+        put("additionalProperties", false)
+    }
+
+fun stringSchema(description: String): JsonObject = buildJsonObject {
+    put("type", "string")
+    put("description", description)
+}
+
+fun intSchema(description: String): JsonObject = buildJsonObject {
+    put("type", "integer")
+    put("description", description)
+}
+
+fun booleanSchema(description: String): JsonObject = buildJsonObject {
+    put("type", "boolean")
+    put("description", description)
 }

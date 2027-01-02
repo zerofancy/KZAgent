@@ -23,6 +23,8 @@ data class AppConfig(
     val userPrompt: String = "",
     val approvalMode: ApprovalMode = DEFAULT_APPROVAL_MODE,
     val skills: SkillsConfig = SkillsConfig(),
+    /** Maximum parallel-safe tool calls in flight per batch; `1` runs them serially. */
+    val maxParallelToolCalls: Int = DEFAULT_MAX_PARALLEL_TOOL_CALLS,
 ) {
     init {
         require(providers.isNotEmpty()) { "At least one model provider must be configured." }
@@ -30,6 +32,7 @@ data class AppConfig(
             "The default model provider ${defaultModel.provider} is not configured."
         }
         require(contextWindowSize > 0) { "Context window size must be a positive integer." }
+        require(maxParallelToolCalls > 0) { "maxParallelToolCalls must be a positive integer." }
     }
 
     /** Compatibility constructor for callers that still construct a DeepSeek-only config. */
@@ -72,6 +75,7 @@ data class AppConfig(
         userPrompt = userPrompt,
         approvalMode = approvalMode,
         skills = skills,
+        maxParallelToolCalls = maxParallelToolCalls,
     )
 
     // Source-compatible accessors for the existing DeepSeek-focused call sites.
@@ -93,64 +97,9 @@ data class AppConfig(
         const val DEFAULT_MIMO_MODEL = "mimo-v2.6-pro"
         const val DEFAULT_SENSITIVE_PATH_PROTECTION = false
         const val DEFAULT_CONTEXT_WINDOW_SIZE = 1_000_000
+        const val DEFAULT_MAX_PARALLEL_TOOL_CALLS = com.kzagent.kagent.tools.DEFAULT_MAX_PARALLEL_TOOL_CALLS
         val DEFAULT_APPROVAL_MODE = ApprovalMode.AUTO
     }
-}
-
-/**
- * Serialization-friendly mirror of [AppConfig] without invariant checks. Deserializing
- * through this intermediate prevents [AppConfig]'s constructor validation from firing
- * before environment-variable fallback providers are applied.
- */
-@Serializable
-internal data class AppConfigDto(
-    val providers: List<ProviderConfig> = emptyList(),
-    val defaultModel: ModelSelection = ModelSelection(
-        AppConfig.DEFAULT_PROVIDER_ID,
-        AppConfig.DEFAULT_MODEL,
-        AppConfig.DEFAULT_CONTEXT_WINDOW_SIZE,
-    ),
-    val sensitivePathProtection: Boolean = AppConfig.DEFAULT_SENSITIVE_PATH_PROTECTION,
-    val contextWindowSize: Int = AppConfig.DEFAULT_CONTEXT_WINDOW_SIZE,
-    val userPrompt: String = "",
-    val approvalMode: ApprovalMode = AppConfig.DEFAULT_APPROVAL_MODE,
-    val skills: SkillsConfig = SkillsConfig(),
-) {
-    fun toAppConfig(): AppConfig = AppConfig(
-        providers = providers,
-        defaultModel = defaultModel,
-        sensitivePathProtection = sensitivePathProtection,
-        contextWindowSize = contextWindowSize,
-        userPrompt = userPrompt,
-        approvalMode = approvalMode,
-        skills = skills,
-    )
-}
-
-/**
- * User-level skill discovery settings.
- */
-@Serializable
-data class SkillsConfig(
-    val enabled: Boolean = true,
-    val disabled: List<String> = emptyList(),
-    val extraDirectories: List<String> = emptyList(),
-)
-
-object JsonConfigCodec {
-    val json: Json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
-
-    fun encode(config: AppConfig): String = json.encodeToString(config.toDto())
-
-    /** Decodes JSON into the invariant-checked model (used where construction-time validation is desired). */
-    fun decode(text: String): AppConfig = decodeDto(text).toAppConfig()
-
-    /** Decodes JSON into the unvalidated DTO, deferring checks until callers apply environment fallbacks. */
-    internal fun decodeDto(text: String): AppConfigDto = json.decodeFromString(text)
 }
 
 class MissingProviderConfigurationException : IllegalStateException(

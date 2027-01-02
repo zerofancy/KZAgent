@@ -7,10 +7,6 @@
     "max_lines": 567,
     "reason": "存量 Skills 加载与管理规范文档；保留完整设计规格，期间不增加行数。"
   },
-  "src/main/kotlin/com/kzagent/kagent/agent/CodingAgent.kt": {
-    "max_lines": 642,
-    "reason": "Agent 核心循环存量实现，包含工具循环、上下文压缩与提示构建；后续拆分为循环执行与上下文压缩模块，期间不增加行数。"
-  },
   "src/main/kotlin/com/kzagent/kagent/desktop/settings/SettingsPanel.kt": {
     "max_lines": 646,
     "reason": "桌面设置页存量实现，包含 Provider、安全审批、命令行安装与应用更新分区；后续按分区拆分为独立组件，期间不增加行数。"

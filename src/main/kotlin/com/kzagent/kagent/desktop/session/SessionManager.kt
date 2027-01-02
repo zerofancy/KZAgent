@@ -59,6 +59,8 @@ class SessionData(
     internal var titleJob: Job? = null
     var conversationHistory by mutableStateOf(conversationHistory)
     var usedTokens by mutableStateOf(usedTokens)
+    /** Partial assistant text streamed for the in-flight request; cleared when the reply finalizes. */
+    var streamingText by mutableStateOf<String?>(null)
     var isBusy by mutableStateOf(isBusy)
     var currentJob by mutableStateOf(currentJob)
     var status by mutableStateOf(status)

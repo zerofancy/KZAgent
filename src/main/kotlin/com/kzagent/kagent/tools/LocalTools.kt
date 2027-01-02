@@ -67,6 +67,7 @@ class LocalTools(
         ),
         requiresApproval = false,
         cost = 5,
+        parallelizable = true,
     ) { args ->
         service.fetch(args.requiredString("url"))
     }
@@ -83,6 +84,7 @@ class LocalTools(
         ),
         requiresApproval = false,
         cost = 1,
+        parallelizable = true,
     ) { args ->
         safeToolResult {
             withContext(Dispatchers.IO) {
@@ -122,6 +124,7 @@ class LocalTools(
         ),
         requiresApproval = false,
         cost = 1,
+        parallelizable = true,
     ) { args ->
         safeToolResult {
             val startLine = args.int("start_line") ?: 1
@@ -191,6 +194,7 @@ class LocalTools(
         ),
         requiresApproval = false,
         cost = 1,
+        parallelizable = true,
     ) { args ->
         safeToolResult {
             withContext(Dispatchers.IO) {
@@ -383,6 +387,7 @@ class LocalTools(
         ),
         requiresApproval = false,
         cost = 1,
+        parallelizable = true,
     ) { args ->
         safeToolResult {
             withContext(Dispatchers.IO) {
@@ -559,31 +564,4 @@ class LocalTools(
         private val IGNORED_NAMES = setOf(".git", ".gradle", "build", "out", ".kagent")
         internal val SENSITIVE_NAMES = setOf("local.properties", ".env", ".env.local", ".envrc")
     }
-}
-
-fun objectSchema(properties: Map<String, JsonObject>, required: List<String>): JsonObject =
-    buildJsonObject {
-        put("type", "object")
-        put("properties", buildJsonObject {
-            for ((name, schema) in properties) {
-                put(name, schema)
-            }
-        })
-        put("required", kotlinx.serialization.json.JsonArray(required.map { JsonPrimitive(it) }))
-        put("additionalProperties", false)
-    }
-
-fun stringSchema(description: String): JsonObject = buildJsonObject {
-    put("type", "string")
-    put("description", description)
-}
-
-fun intSchema(description: String): JsonObject = buildJsonObject {
-    put("type", "integer")
-    put("description", description)
-}
-
-fun booleanSchema(description: String): JsonObject = buildJsonObject {
-    put("type", "boolean")
-    put("description", description)
 }
