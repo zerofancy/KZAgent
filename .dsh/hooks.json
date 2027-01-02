@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "KZAgent project hooks for the installed DSH hooks plugin (@moon16u/dsh-hooks). Mirrors .codex/hooks.json: the Stop gate runs scripts/check_file_lines.py on every finished turn.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "id": "check-file-lines",
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/check_file_lines.py\" --dsh-hook; exit $LASTEXITCODE",
+            "timeout": 30,
+            "onError": "block",
+            "statusMessage": "检查项目文件行数"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -51,10 +51,11 @@ def check(root=ROOT, policy=POLICY):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hook', action='store_true', help='Codex Stop hook JSON protocol')
+    parser.add_argument('--dsh-hook', action='store_true', help='DSH Stop hook: exit 2 blocks with the reason on stderr')
     args = parser.parse_args()
     try:
-        if args.hook:
-            # The configured Stop command checks repository contents, not hook metadata.
+        if args.hook or args.dsh_hook:
+            # The configured Stop commands check repository contents, not hook metadata.
             # Drain opaque bytes so malformed/OS-encoded metadata cannot skip the check.
             sys.stdin.buffer.read()
         errors = check()
@@ -63,6 +64,17 @@ def main():
     reason = ('项目文件行数检查失败：\n' + '\n'.join(errors)
               + '\n请按职责拆分文件。确需豁免时，在 .codex/file-line-exceptions.json '
                 '逐文件记录原因和上限；不要压缩代码、删除说明或扩大通配范围绕过检查。')
+    if args.dsh_hook:
+        # DSH command hooks treat exit code 2 on a gating event as a block using stderr as the
+        # corrective reason. Stay silent on stdout: for Stop, ordinary stdout becomes extra
+        # context and can itself keep the turn going.
+        if errors:
+            # The hooks plugin decodes subprocess output as UTF-8; write bytes directly so a
+            # console code page (e.g. PYTHONIOENCODING=ascii) cannot corrupt or fail the reason.
+            sys.stderr.buffer.write((reason + '\n').encode('utf-8'))
+            sys.stderr.buffer.flush()
+            return 2
+        return 0
     if args.hook:
         # ASCII JSON keeps the hook protocol independent of the Windows console encoding.
         print(json.dumps({'decision': 'block', 'reason': reason} if errors else {}, ensure_ascii=True))

@@ -69,6 +69,8 @@
 - 个别文件可在 `.codex/file-line-exceptions.json` 按精确相对路径登记 `reason` 和 `max_lines`；豁免仍有上限，禁止目录或通配豁免。存量豁免不意味着允许继续增长。
 - 完成修改前运行 `python3 scripts/check_file_lines.py`。Codex 项目级 Stop hook 使用同一检查器；超限时要求继续修复。
 - 首次启用或修改 `.codex/hooks.json` 后，在可信项目中通过 Codex CLI 的 `/hooks` 审阅并信任；未信任的 hook 不会执行。已有会话可能需要重新加载配置或重开。
+- DSH 侧的项目级入口是 `.dsh/hooks.json`，由已安装的 `@moon16u/dsh-hooks` 插件读取：`Stop` 事件运行同一检查器的 `--dsh-hook` 模式（失败时退出码 2 加 stderr 阻断，成功时 stdout 为空）；`onError: block` 使执行失败也会阻断。
+- `.dsh/hooks.json` 的定义与 `~/.dsh/hooks.json`、profile 中的 `commandHooks` 累加生效，每条定义必须在 DSH 的「插件 → 已安装 → 内置插件配置 → 钩子」页面显式批准后才会执行；定义变更后需要重新批准。无需信任记录的子智能体会话请保持 `subagents: false`。
 
 ## 验证
 

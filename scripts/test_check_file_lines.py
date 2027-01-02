@@ -108,6 +108,46 @@ class FileLinesTest(unittest.TestCase):
                         self.assertIn('long.kt: 501 行，上限 500', output['reason'])
                         self.assertNotIn('\ufffd', output['reason'])
 
+    def test_dsh_hook_blocks_with_exit_two_and_keeps_stdout_empty(self):
+        script = self.root / 'scripts/check_file_lines.py'
+        script.parent.mkdir()
+        script.write_bytes(Path(checker.__file__).read_bytes())
+        self.write('.codex/file-line-exceptions.json', '{}')
+        payload = json.dumps({'hook_event_name': 'Stop', 'stop_hook_active': False}).encode('utf-8')
+        for failing in (False, True):
+            if failing:
+                self.write('long.kt', '\n' * 501)
+            for encoding in ('ascii', 'cp936', 'utf-8'):
+                result = subprocess.run(
+                    [sys.executable, str(script), '--dsh-hook'], cwd=self.root,
+                    input=payload, capture_output=True,
+                    env={**os.environ, 'PYTHONIOENCODING': encoding},
+                )
+                self.assertEqual(2 if failing else 0, result.returncode)
+                # Any stdout on Stop can become additional context and extend the turn.
+                self.assertEqual(b'', result.stdout)
+                if failing:
+                    stderr = result.stderr.decode('utf-8')
+                    self.assertTrue(stderr.startswith('项目文件行数检查失败：\n'))
+                    self.assertIn('long.kt: 501 行，上限 500', stderr)
+                    self.assertNotIn('\ufffd', stderr)
+
+    def test_project_dsh_and_codex_stop_hooks_share_the_checker(self):
+        project = Path(checker.__file__).resolve().parents[1]
+        codex = json.loads((project / '.codex/hooks.json').read_text(encoding='utf-8'))
+        dsh = json.loads((project / '.dsh/hooks.json').read_text(encoding='utf-8'))
+        codex_command = codex['hooks']['Stop'][0]['hooks'][0]['command']
+        dsh_hook = dsh['hooks']['Stop'][0]['hooks'][0]
+
+        self.assertEqual(1, dsh['version'])
+        self.assertEqual('command', dsh_hook['type'])
+        self.assertEqual('block', dsh_hook['onError'])
+        self.assertIn('scripts/check_file_lines.py', codex_command)
+        self.assertIn('scripts/check_file_lines.py', dsh_hook['command'])
+        self.assertTrue(codex_command.split('"')[1].endswith('scripts/check_file_lines.py'))
+        self.assertIn('--dsh-hook', dsh_hook['command'])
+        self.assertNotIn('--hook', dsh_hook['command'].replace('--dsh-hook', ''))
+
 
 if __name__ == '__main__':
     unittest.main()
